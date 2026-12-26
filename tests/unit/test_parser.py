@@ -160,6 +160,12 @@ def test_imports_per_language(parser: TreeSitterParser) -> None:
             "class Foo {\n  int greet(String n) { return 1; }\n}\n",
             {"Foo", "Foo.greet"},
         ),
+        (
+            "scala",
+            "a.scala",
+            "class Foo {\n  def greet(n: String): Int = helper(n)\n}\n",
+            {"Foo", "Foo.greet"},
+        ),
     ],
 )
 def test_more_languages(
@@ -167,6 +173,42 @@ def test_more_languages(
 ) -> None:
     names = set(_defs(parser.parse_file(path, source, language)))
     assert expected <= names
+
+
+def test_scala_trait_object_and_calls(parser: TreeSitterParser) -> None:
+    source = """\
+package demo
+
+trait Greeter {
+  def greet(name: String): String
+}
+
+object Demo {
+  def greet(name: String): String = helper(name)
+
+  def helper(name: String): String = name.toUpperCase
+
+  def main(): Unit = {
+    println(greet("Ada"))
+    Demo.helper("x")
+  }
+}
+"""
+    parsed = parser.parse_file("Demo.scala", source, "scala")
+    defs = _defs(parsed)
+
+    assert defs["Greeter"].kind == "interface"  # type: ignore[attr-defined]
+    assert defs["Demo"].kind == "class"  # type: ignore[attr-defined]
+    assert defs["Demo.greet"].kind == "method"  # type: ignore[attr-defined]
+    assert defs["Demo.greet"].parent == "Demo"  # type: ignore[attr-defined]
+    assert defs["Demo.helper"].kind == "method"  # type: ignore[attr-defined]
+    assert defs["Demo.main"].kind == "method"  # type: ignore[attr-defined]
+
+    references = {(ref.name, ref.qualifier) for ref in parsed.references}
+    assert ("helper", "") in references
+    assert ("println", "") in references
+    assert ("greet", "") in references
+    assert ("helper", "Demo") in references
 
 
 def test_objective_c_definitions_and_message_sends(parser: TreeSitterParser) -> None:

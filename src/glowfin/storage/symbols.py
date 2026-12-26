@@ -850,7 +850,7 @@ _LANGUAGE_FAMILIES = {
     **dict.fromkeys((".py", ".pyi", ".pyx", ".ipynb"), "python"),
     **dict.fromkeys((".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"), "js"),
     **dict.fromkeys((".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx"), "c"),
-    **dict.fromkeys((".java", ".kt", ".kts", ".scala"), "jvm"),
+    **dict.fromkeys((".java", ".kt", ".kts", ".scala", ".sc"), "jvm"),
     **dict.fromkeys((".sh", ".bash", ".zsh"), "shell"),
     ".go": "go",
     ".rs": "rust",

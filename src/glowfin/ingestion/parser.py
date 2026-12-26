@@ -53,6 +53,7 @@ _GRAMMAR_MODULES: dict[str, tuple[str, str]] = {
     "ocaml": ("tree_sitter_ocaml", "language_ocaml"),
     "ocaml_interface": ("tree_sitter_ocaml", "language_ocaml_interface"),
     "dart": ("tree_sitter_dart", "language"),
+    "scala": ("tree_sitter_scala", "language"),
 }
 
 _JS_DEFINITIONS = {
@@ -190,6 +191,16 @@ _DEFINITION_TYPES: dict[str, dict[str, str]] = {
         "constant_constructor_signature": "constructor",
         "redirecting_factory_constructor_signature": "constructor",
     },
+    "scala": {
+        "class_definition": "class",
+        "object_definition": "class",
+        "trait_definition": "interface",
+        "enum_definition": "enum",
+        "simple_enum_case": "constant",
+        "type_definition": "type",
+        "function_definition": "function",
+        "function_declaration": "function",
+    },
 }
 
 # Call-site node types per grammar.
@@ -224,6 +235,7 @@ _CALL_TYPES: dict[str, set[str]] = {
         "initializer_list_entry",
         "redirection",
     },
+    "scala": {"call_expression"},
 }
 
 # Kinds that hold other definitions; a function directly inside a class-like one is a method.

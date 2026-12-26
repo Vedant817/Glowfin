@@ -32,6 +32,7 @@ extensions are skipped.
 | OCaml | `ocaml` | `.ml`, `.mli` |
 | SQL | `sql` | `.sql` |
 | Dart | `dart` | `.dart` |
+| Scala | `scala` | `.scala`, `.sc` |
 
 Documentation, configuration and build files:
 
