@@ -33,6 +33,7 @@ extensions are skipped.
 | SQL | `sql` | `.sql` |
 | Dart | `dart` | `.dart` |
 | Julia | `julia` | `.jl` |
+| Lua | `lua` | `.lua` |
 
 Documentation, configuration and build files:
 

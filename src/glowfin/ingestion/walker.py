@@ -67,6 +67,7 @@ EXTENSION_LANGUAGES: dict[str, str] = {
     ".sql": "sql",
     ".dart": "dart",
     ".jl": "julia",
+    ".lua": "lua",
 }
 
 # Docs, configuration and build files (indexed when ``[index] include_docs`` is on).

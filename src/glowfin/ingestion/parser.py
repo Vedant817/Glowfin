@@ -54,6 +54,7 @@ _GRAMMAR_MODULES: dict[str, tuple[str, str]] = {
     "ocaml_interface": ("tree_sitter_ocaml", "language_ocaml_interface"),
     "dart": ("tree_sitter_dart", "language"),
     "julia": ("tree_sitter_julia", "language"),
+    "lua": ("tree_sitter_lua", "language"),
 }
 
 _JS_DEFINITIONS = {
@@ -71,6 +72,9 @@ _JS_DEFINITIONS = {
 
 # What makes an OCaml `let` a function rather than a value.
 _OCAML_FUNCTION_PARTS = {"parameter", "fun_expression", "function_expression", "function_type"}
+
+# What names a Lua function: `f`, `M.f` or `M:m` (not `t[k]`).
+_LUA_TARGETS = frozenset({"identifier", "dot_index_expression", "method_index_expression"})
 
 # Per grammar: definition node type -> symbol kind. Other nodes are traversed to reach nested
 # definitions.
@@ -199,6 +203,7 @@ _DEFINITION_TYPES: dict[str, dict[str, str]] = {
         "primitive_definition": "type",
         "module_definition": "module",
     },
+    "lua": {"function_declaration": "function"},
 }
 
 # Call-site node types per grammar.
@@ -234,6 +239,7 @@ _CALL_TYPES: dict[str, set[str]] = {
         "redirection",
     },
     "julia": {"call_expression"},
+    "lua": {"function_call"},
 }
 
 # Kinds that hold other definitions; a function directly inside a class-like one is a method.
@@ -502,6 +508,8 @@ class _Extractor:
             return self._function_variable(node, parent)
         if self.language == "ocaml":
             return self._ocaml_definition(node, kind, parent)
+        if self.grammar == "lua":
+            return self._lua_function(node, parent)
         if self.grammar == "objc" and node.type == "function_definition":
             body = node.child_by_field_name("body")
             header = (
@@ -602,6 +610,64 @@ class _Extractor:
                 return found
         return None
 
+    def _lua_function(
+        self, node: Node, parent: Definition | None
+    ) -> tuple[Definition, Node] | None:
+        """``function M.f()`` is ``f`` in ``M``; with a ``:`` it is the method ``m`` of ``M.C``."""
+        target = node.child_by_field_name("name")
+        method = target is not None and target.type == "method_index_expression"
+        return self._lua_named(node, node, target, "method" if method else "function", parent)
+
+    def _lua_function_value(
+        self, node: Node, parent: Definition | None
+    ) -> tuple[Definition, Node] | None:
+        """``M.setup = function() ... end``, also ``local f = function() ... end``: a function
+        bound to one name. One of several (``a, b = f, g``) names nothing."""
+        if node.type == "assignment_statement":  # `M.setup = function() ... end`
+            assignment: Node | None = node
+        elif node.type == "variable_declaration":  # `local f = function() ... end`
+            assignment = next(
+                (c for c in node.named_children if c.type == "assignment_statement"), None
+            )
+        else:
+            return None
+        if assignment is None:
+            return None
+        targets = [
+            name
+            for child in assignment.named_children
+            if child.type == "variable_list"
+            for name in child.children_by_field_name("name")
+        ]
+        values = [
+            value
+            for child in assignment.named_children
+            if child.type == "expression_list"
+            for value in child.children_by_field_name("value")
+        ]
+        if len(targets) != 1 or len(values) != 1 or values[0].type != "function_definition":
+            return None
+        return self._lua_named(node, values[0], targets[0], "function", parent)
+
+    def _lua_named(
+        self,
+        outer: Node,
+        inner: Node,
+        target: Node | None,
+        kind: str,
+        parent: Definition | None,
+    ) -> tuple[Definition, Node] | None:
+        """A Lua function that ``M.C.f`` or ``M.C:m`` calls ``f`` or ``m``, inside ``M.C``."""
+        if target is None or target.type not in _LUA_TARGETS:
+            return None
+        name = target.child_by_field_name("method") or target.child_by_field_name("field") or target
+        table = target.child_by_field_name("table")
+        definition = self._make(outer, inner, self._text(name), kind, parent)
+        if table is not None:
+            owner = self._text(table)
+            definition.parent = f"{definition.parent}.{owner}" if definition.parent else owner
+        return definition, inner
+
     def _go_receiver(self, node: Node) -> str:
         """The type a Go method is declared on: `Command` for `(c *Command)`, `List` for
         `(l List[T])`."""
@@ -622,7 +688,10 @@ class _Extractor:
     def _function_variable(
         self, node: Node, parent: Definition | None
     ) -> tuple[Definition, Node] | None:
-        """``const handler = (req) => {...}``: a JS/TS function bound to a single variable."""
+        """``const handler = (req) => {...}`` and ``M.setup = function() ... end``: a function
+        bound to a single variable."""
+        if self.grammar == "lua":
+            return self._lua_function_value(node, parent)
         if self.grammar not in {"javascript", "typescript", "tsx"}:
             return None
         if node.type not in {"lexical_declaration", "variable_declaration"}:
@@ -1003,6 +1072,11 @@ class _Extractor:
             name = self._text(name_node) if name_node is not None else ""
             qualifier = self._text(obj) if obj is not None else ""
         else:
+            if callee.type == "method_index_expression":  # Lua: `obj:m()` calls ``m`` on ``obj``
+                return (
+                    self._text(callee.child_by_field_name("method")),
+                    self._text(callee.child_by_field_name("table"))[:80],
+                )
             text = self._text(callee)
             for separator in ("?.", "::", "->", "!."):
                 text = text.replace(separator, ".")
