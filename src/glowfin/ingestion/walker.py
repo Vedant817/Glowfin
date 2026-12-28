@@ -68,6 +68,7 @@ EXTENSION_LANGUAGES: dict[str, str] = {
     ".dart": "dart",
     ".pl": "perl",
     ".pm": "perl",
+    ".lua": "lua",
 }
 
 # Docs, configuration and build files (indexed when ``[index] include_docs`` is on).
