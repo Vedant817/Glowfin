@@ -809,3 +809,20 @@ def test_dart_parts_are_visible_to_library_and_importers(tmp_path: Path) -> None
         assert _resolved(table, RefRow(caller, None, "State", "", 1)) == "lib/state.dart:State"
     assert table.resolve(RefRow("lib/todo.dart", None, "emit", "", 1)) is None
     assert table.imported_files("lib/state.dart", "", "main.dart") == {"lib/state.dart"}
+
+
+def test_julia_calls_link_only_to_their_module_and_types_keep_their_calls() -> None:
+    length = DefRow("src/foo.jl", "length", "Base", "function", 1, 1, None)
+    parse = DefRow("src/text.jl", "parse", "", "function", 1, 3, None)
+    helper = DefRow("src/demo.jl", "helper", "Demo", "function", 5, 7, None)
+    foo = DefRow("src/types.jl", "Foo", "", "struct", 1, 4, None)
+    ctor = DefRow("src/types.jl", "Foo", "", "function", 6, 6, None)
+    table = SymbolTable([length, parse, helper, foo, ctor], [], [])
+    # Plain `length(x)` is not `Base.length(f::Foo)`, and `JSON.parse(x)` is not this
+    # repository's `parse`; only a matching module qualifier links.
+    assert table.resolve(RefRow("src/foo.jl", None, "length", "", 10)) is None
+    assert table.resolve(RefRow("src/foo.jl", None, "length", "Base", 10)) == length
+    assert table.resolve(RefRow("src/text.jl", None, "parse", "JSON", 5)) is None
+    assert table.resolve(RefRow("src/demo.jl", None, "helper", "Demo", 20)) == helper
+    # `Foo(1)` constructs the type, even though an outer constructor shares its name.
+    assert table.resolve(RefRow("src/types.jl", None, "Foo", "", 12)) == foo

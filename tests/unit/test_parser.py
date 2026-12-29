@@ -242,6 +242,56 @@ value = 1
     assert referenced == {"helper"}  # definition names are not calls to themselves
 
 
+def test_julia_typed_parametric_operator_and_bodyless_names(parser: TreeSitterParser) -> None:
+    source = """\
+function measure(x)::Float64
+    return x
+end
+
+function measure(x)::Float64 where {T}
+    return x
+end
+
+Foo{T}(x) = Foo(x, 1)
+
+function Base.:+(a::Int, b::Int)
+    return a + b
+end
+
+function declared end
+
+function use_all(x)
+    return measure(x) + reset!(x)
+end
+
+reset!(x) = x
+"""
+    parsed = parser.parse_file("names.jl", source, "julia")
+    defs = _defs(parsed)
+
+    assert defs["measure"].kind == "function"  # a `::Float64` return type keeps the name
+    assert defs["Foo"].kind == "function"
+    assert defs["Base.+"].parent == "Base"
+    assert all(d.qualified_name == "Base.+" for d in parsed.walk() if d.name == "+")
+    assert defs["declared"].kind == "function"  # `function declared(x) end` has no call
+    assert defs["reset!"].kind == "function"
+
+    referenced = {ref.name for ref in parsed.references}
+    assert "measure" in referenced
+    assert "reset!" in referenced  # a trailing `!` is part of the name
+
+
+def test_julia_docstring_is_attached_to_the_definition_below_it(
+    parser: TreeSitterParser,
+) -> None:
+    source = '"""Measure a value."""\nfunction measure(x)\n    return x\nend\n'
+    parsed = parser.parse_file("docs.jl", source, "julia")
+    (definition,) = (d for d in parsed.walk() if d.name == "measure")
+
+    assert definition.docstring == "Measure a value."
+    assert definition.start_line == 1  # the span starts at the docstring
+
+
 def test_objective_c_definitions_and_message_sends(parser: TreeSitterParser) -> None:
     source = """\
 @protocol Runnable

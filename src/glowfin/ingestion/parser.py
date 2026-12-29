@@ -252,6 +252,8 @@ _ATTACHED_TYPES = {"comment", "line_comment", "block_comment", "attribute_item",
 
 _WS_RE = re.compile(r"\s+")
 _IDENT_RE = re.compile(r"[A-Za-z_$][\w$]*")
+# Julia identifiers may end in `!` (`reset!(x)` bang-free mutation is the convention).
+_JULIA_IDENT_RE = re.compile(r"[A-Za-z_$][\w$]*!?")
 _SIGNATURE_CHARS = 240
 _DOC_CHARS = 600
 
@@ -543,6 +545,16 @@ class _Extractor:
         definition = self._make(node, node, name or "<anonymous>", kind, parent)
         if node.type == "method_declaration" and self.grammar == "go":
             definition.parent = self._go_receiver(node)  # `func (c *Command) Run()`: Command.Run
+        if self.grammar == "julia" and node.type in {"function_definition", "macro_definition"}:
+            signature = next((c for c in node.named_children if c.type == "signature"), None)
+            call = (
+                self._julia_call_of(signature.named_children[0])
+                if signature is not None and signature.named_children
+                else None
+            )
+            module = self._julia_module_of(call) if call is not None else ""
+            if module:  # `function Base.length(...)`: only `Base.length(...)` calls reach it
+                definition.parent = f"{definition.parent}.{module}" if definition.parent else module
         return definition, node
 
     def _ocaml_definition(
@@ -577,12 +589,16 @@ class _Extractor:
         name = self._julia_callee_name(call)
         if not name:
             return None
-        return self._make(node, node, name, "function", parent), node
+        definition = self._make(node, node, name, "function", parent)
+        module = self._julia_module_of(call)  # `Base.length(...) = ...` belongs to Base
+        if module:
+            definition.parent = f"{definition.parent}.{module}" if definition.parent else module
+        return definition, node
 
     @staticmethod
     def _julia_call_of(node: Node) -> Node | None:
-        """The call at the head of ``node``, unwrapping a ``where`` clause."""
-        if node.type == "where_expression" and node.named_children:
+        """The call at the head of ``node``, unwrapping ``where`` clauses and ``::`` types."""
+        while node.type in {"where_expression", "typed_expression"} and node.named_children:
             node = node.named_children[0]
         return node if node.type == "call_expression" else None
 
@@ -591,13 +607,51 @@ class _Extractor:
         ``helper(x)``, ``helper`` for ``Demo.helper(x)``, ``+`` for ``+(a, b)``."""
         if not call.named_children:
             return ""
-        callee = call.named_children[0]
+        return self._julia_target_name(call.named_children[0])
+
+    def _julia_target_name(self, callee: Node) -> str:
+        """``Foo`` for ``Foo{T}(x)``, ``+`` for ``Base.:+(x)``, ``helper`` for ``Demo.helper(x)``."""
+        if callee.type == "parametrized_type_expression" and callee.named_children:
+            return self._julia_target_name(callee.named_children[0])
         if callee.type == "field_expression":
-            parts = [self._text(c) for c in callee.named_children if c.type == "identifier"]
+            parts = [self._julia_part_name(c) for c in callee.named_children]
+            parts = [part for part in parts if part]
             return parts[-1] if parts else ""
-        if callee.type in {"identifier", "operator"}:
-            return self._text(callee)
+        return self._julia_part_name(callee)
+
+    def _julia_part_name(self, node: Node) -> str:
+        if node.type == "quote_expression":  # `Base.:+`: the operator inside the quote
+            for child in node.named_children:
+                if child.type == "operator":
+                    return self._text(child)
+            return ""
+        if node.type in {"identifier", "operator"}:
+            return self._text(node)
         return ""
+
+    def _julia_module_of(self, call: Node) -> str:
+        """The module a definition is qualified by: ``Base`` for ``Base.length(x)``, else ````."""
+        if not call.named_children:
+            return ""
+        callee = call.named_children[0]
+        if callee.type != "field_expression":
+            return ""
+        parts = [self._julia_part_name(c) for c in callee.named_children]
+        parts = [part for part in parts if part]
+        return ".".join(parts[:-1])
+
+    def _julia_signature_name(self, node: Node) -> str | None:
+        """``f`` for ``f(x)::Int``, ``foo`` for a bodyless ``function foo end``."""
+        signature = next((c for c in node.named_children if c.type == "signature"), None)
+        if signature is None or not signature.named_children:
+            return None
+        head = signature.named_children[0]
+        call = self._julia_call_of(head)
+        if call is not None:
+            return self._julia_callee_name(call) or None
+        while head.type in {"where_expression", "typed_expression"} and head.named_children:
+            head = head.named_children[0]
+        return self._julia_part_name(head) or None
 
     @staticmethod
     def _first_identifier(node: Node) -> Node | None:
@@ -729,14 +783,22 @@ class _Extractor:
         doc_lines: list[str] = []
         sibling = outer.prev_named_sibling
         expected = start - 1
-        while sibling is not None and sibling.type in _ATTACHED_TYPES:
+        while sibling is not None and (
+            sibling.type in _ATTACHED_TYPES
+            # A Julia docstring is a string literal directly above its definition.
+            or (self.grammar == "julia" and sibling.type == "string_literal")
+        ):
             # tree-sitter-rust ends `///` and `//!` comments at column 0 of the next line.
             end_row = sibling.end_point[0] - (sibling.end_point[1] == 0)
             if end_row != expected:
                 break  # a blank line separates it from the definition
             if any(c.type == "inner_doc_comment_marker" for c in sibling.children):
                 break  # `//!` and `/*! */` document the file or module around them
-            doc_lines.insert(0, self._text(sibling).rstrip())
+            if sibling.type == "string_literal":
+                content = next((c for c in sibling.named_children if c.type == "content"), None)
+                doc_lines.insert(0, self._text(content).strip() if content is not None else "")
+            else:
+                doc_lines.insert(0, self._text(sibling).rstrip())
             start = sibling.start_point[0]
             expected = start - 1
             sibling = sibling.prev_named_sibling
@@ -786,13 +848,7 @@ class _Extractor:
                     return f"operator{self._text(c)}"
             return "operator"
         if self.grammar == "julia" and node.type in {"function_definition", "macro_definition"}:
-            signature = next((c for c in node.named_children if c.type == "signature"), None)
-            call = (
-                self._julia_call_of(signature.named_children[0])
-                if signature is not None and signature.named_children
-                else None
-            )
-            return self._julia_callee_name(call) or None if call is not None else None
+            return self._julia_signature_name(node)
         if self.grammar == "julia" and node.type in {
             "struct_definition",
             "abstract_definition",
@@ -943,17 +999,17 @@ class _Extractor:
 
     def _reference(self, node: Node) -> None:
         if self.grammar == "julia":
-            parent = node.parent
-            if parent is not None and parent.type == "signature":
-                return  # the name in `function greet(...)`, not a call
-            # The name in `greet(x) = ...`, possibly under a `where` clause.
+            # The name in `function greet(...)` or `greet(x)::Int = ...`: the call sits
+            # under a signature (possibly through `where`/`::` wrappers), never a call site.
             head: Node | None = node
             while (
                 head is not None
                 and head.parent is not None
-                and head.parent.type == "where_expression"
+                and head.parent.type in {"where_expression", "typed_expression"}
             ):
                 head = head.parent
+            if head is not None and head.parent is not None and head.parent.type == "signature":
+                return
             if (
                 head is not None
                 and head.parent is not None
@@ -1082,8 +1138,11 @@ class _Extractor:
                 text = text.replace(separator, ".")
             qualifier, _, name = text.rpartition(".")
         name = name.strip().lstrip("$")
-        match = _IDENT_RE.fullmatch(name)
-        if match is None:
+        if self.grammar == "julia":
+            name = name.lstrip(":").split("{", 1)[0]  # `Base.:+`, `Foo{T}(x)`
+            if not _JULIA_IDENT_RE.fullmatch(name) and not re.fullmatch(r"[^\w\s]+", name):
+                return "", ""
+        elif _IDENT_RE.fullmatch(name) is None:
             return "", ""
         qualifier = _WS_RE.sub("", qualifier).lstrip("$")[:80]
         return name, qualifier

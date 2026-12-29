@@ -465,6 +465,12 @@ class SymbolTable:
         candidates = first_overloads(candidates)
         if not candidates:
             return None
+        if family == "julia" and ref.name[:1].isupper():
+            # `Foo(x)` constructs the type, even when `Foo(x) = ...` defines an outer
+            # constructor function of the same name in the same file.
+            types = [d for d in candidates if d.kind in _TYPE_KINDS]
+            if types:
+                candidates = types
         root = ref.qualifier.split(".", 1)[0].split("(", 1)[0] if ref.qualifier else ""
         own = self._own_method(ref, candidates, family)
         if own is not None:
@@ -472,6 +478,24 @@ class SymbolTable:
         if ref.qualifier in _SELF_NAMES:  # `self.run()`; not `self.items.append()`
             same = [d for d in candidates if d.file == ref.file]
             return same[0] if len(same) == 1 else None
+        if family == "julia":
+            if ref.qualifier and ref.qualifier[:1].isupper():
+                # `Base.length(x)` reaches only a `Base`-qualified definition, and
+                # `JSON.parse(x)` never reaches this repository's own `parse`.
+                wanted = ref.qualifier.rsplit(".", 1)[-1]
+                matched = [
+                    d for d in candidates if d.parent and d.parent.rsplit(".", 1)[-1] == wanted
+                ]
+                return matched[0] if len(matched) == 1 else None
+            if not ref.qualifier:
+                # A bare call reaches this module's own definitions, not another
+                # module's: plain `length(x)` is not `Base.length(f::Foo)`.
+                around = self.enclosing(ref.file, ref.line)
+                chain = (around.qualified_name if around else "").split(".")
+                prefixes = {".".join(chain[:i]) for i in range(len(chain) + 1)}
+                candidates = [d for d in candidates if d.parent in prefixes]
+                if not candidates:
+                    return None
         imported = self.imports.get(ref.file, {})
         if ref.qualifier:
             if root in imported:
