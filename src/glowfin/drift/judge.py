@@ -521,10 +521,16 @@ def _julia_documentation_lines(lines: Sequence[str]) -> list[bool]:
     comments (which nest), and docstrings, which in Julia stand above their definition."""
     flags: list[bool] = []
     in_docstring = _julia_starts_in_docstring(lines)
+    in_code_string = False  # a `"""` string the code opened (`q = """`), not a docstring
     changes = [line.count("#=") - line.count("=#") for line in lines]
     depth = max(0, -min(accumulate(changes, initial=0)))
     for line in lines:
         stripped = line.strip()
+        if in_code_string:
+            flags.append(False)
+            if '"""' in line:
+                in_code_string = False
+            continue
         if in_docstring:
             flags.append(True)
             if '"""' in line:
@@ -542,18 +548,32 @@ def _julia_documentation_lines(lines: Sequence[str]) -> list[bool]:
             flags.append(True)
             in_docstring = stripped.count('"""') < 2
             continue
-        flags.append(bool(COMMENT_LINE_RE.match(line)))
+        is_comment = stripped.startswith("#")
+        flags.append(is_comment)
+        if not is_comment and line.count('"""') % 2 == 1:
+            in_code_string = True
     return flags
+
+
+# What a Julia docstring stands above: a definition (or an attribute on one).
+_JULIA_DEFINITION_RE = re.compile(
+    r"(?:function|macro|struct|module|abstract|primitive|const)\b|^@\w+\s+(?:function|macro|struct)\b"
+)
 
 
 def _julia_starts_in_docstring(lines: Sequence[str]) -> bool:
     """Whether ``lines`` start inside a docstring: its closing ``\"\"\"`` comes first."""
-    for line in lines:
+    for i, line in enumerate(lines):
         if '"""' not in line:
             continue
         stripped = line.strip()
-        if stripped.startswith('"""') or line.count('"""') != 1:
+        if line.count('"""') != 1:
             return False
+        if stripped.startswith('"""'):
+            # A lone `"""` with text above it and a definition below it closes a
+            # docstring the excerpt started inside; otherwise it opens one.
+            below = next((x.strip() for x in lines[i + 1 :] if x.strip()), "")
+            return any(x.strip() for x in lines[:i]) and bool(_JULIA_DEFINITION_RE.match(below))
         return not _OPENS_STRING_RE.search(stripped.split('"""', 1)[0])
     return False
 

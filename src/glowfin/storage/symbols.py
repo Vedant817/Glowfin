@@ -339,13 +339,20 @@ class SymbolTable:
 
     def lookup(self, identifier: str) -> list[DefRow]:
         """Definitions named ``identifier`` (or ``Container.name``), case/underscore-insensitive."""
-        container, _, name = identifier.rpartition(".")
+        dotted = identifier.replace("::", ".")
+        container, _, name = dotted.rpartition(".")
         found = self.by_norm.get(normalise(name), [])
         if container:
             wanted = normalise(container.rsplit(".", 1)[-1])
             scoped = [d for d in found if normalise(d.parent.rsplit(".", 1)[-1]) == wanted]
-            return scoped or found
-        return found
+            # A `::` name asks for that container only (`std::sort` is never any
+            # other `sort` in the repository); a dotted name may fall back.
+            results = scoped if "::" in identifier else (scoped or found)
+        else:
+            results = found
+        # The definition whose full name matches exactly comes first.
+        exact = normalise(dotted)
+        return sorted(results, key=lambda d: normalise(d.qualified_name) != exact)
 
     def defs_in(self, file: str) -> list[DefRow]:
         """Every definition in ``file``, in source order."""

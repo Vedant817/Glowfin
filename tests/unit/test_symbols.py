@@ -877,6 +877,16 @@ def test_julia_bare_calls_reach_only_own_or_main_module_definitions() -> None:
     assert table.resolve(RefRow("test/Select.jl", None, "fun", "", 9)) == fun
 
 
+def test_lookup_puts_the_exact_full_name_first() -> None:
+    other = DefRow("lib/Mojo/Server/PSGI.pm", "run", "Mojo.Server.PSGI", "function", 1, 3, None)
+    exact = DefRow(
+        "lib/Mojolicious/Command/psgi.pm", "run", "Mojolicious.Command.psgi", "function", 1, 3, None
+    )
+    table = SymbolTable([other, exact], [], [])
+    # Both match the last container part; the exact full name comes first.
+    assert table.lookup("Mojolicious::Command::psgi::run") == [exact, other]
+
+
 def test_julia_bare_calls_do_not_reach_qualified_definitions_under_own_module() -> None:
     tables = DefRow("test/tables.jl", "TestTables", "", "module", 1, 30, None)
     size = DefRow("test/tables.jl", "size", "TestTables.Base", "function", 5, 7, None)

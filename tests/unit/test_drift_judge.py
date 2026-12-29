@@ -516,5 +516,25 @@ def test_julia_docstrings_and_block_comments_are_documentation() -> None:
     ]
     assert flags("more comment =#", "x = 1") == [True, False]
     assert flags("# note", "x = 1") == [True, False]
+    assert flags("#note", "x = 1") == [True, False]
     # A string the code opens is code, not a docstring.
     assert flags('text = """', "body", '"""')[0] is False
+    # Starting inside a docstring whose closing quotes stand alone: the prose above
+    # is documentation, and the definition below it is code again.
+    assert flags("Measures x.", '"""', "function measure(x)") == [True, True, False]
+    assert flags("Measures x.", "More prose.", '"""', "function measure(x)", "    return x") == [
+        True,
+        True,
+        True,
+        False,
+        False,
+    ]
+    # A string the code opens stays code until it closes; what follows stays code.
+    assert flags('q = """', "body", '"""', "x = 1") == [False, False, False, False]
+    assert flags('"""Docs."""', 'q = """', "body", '"""', "function f(x)") == [
+        True,
+        False,
+        False,
+        False,
+        False,
+    ]
