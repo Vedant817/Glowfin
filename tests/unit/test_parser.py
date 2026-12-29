@@ -213,6 +213,38 @@ Foo::helper("x");
     assert ("helper", "Foo") in references
 
 
+def test_perl_nested_package_parenless_call_and_block_scope(parser: TreeSitterParser) -> None:
+    source = """\
+package Zoo::Dog;
+
+sub greet {
+    return helper $name;
+}
+
+sub Zoo::Dog::fetch {
+    return 1;
+}
+
+{ package In; sub inside { return 2; } }
+
+sub outside {
+    return 3;
+}
+"""
+    parsed = parser.parse_file("Zoo/Dog.pm", source, "perl")
+    defs = _defs(parsed)
+
+    assert defs["Zoo.Dog"].kind == "module"  # one separator everywhere, not `Zoo::Dog`
+    assert defs["Zoo.Dog.greet"].parent == "Zoo.Dog"
+    assert defs["Zoo.Dog.fetch"].parent == "Zoo.Dog"
+    assert defs["In.inside"].parent == "In"
+    # The braced package ends with its block: `outside` is back in `Zoo.Dog`, not `In`.
+    assert defs["Zoo.Dog.outside"].parent == "Zoo.Dog"
+
+    references = {(ref.name, ref.qualifier) for ref in parsed.references}
+    assert ("helper", "") in references  # `helper $name;` has no parentheses
+
+
 def test_objective_c_definitions_and_message_sends(parser: TreeSitterParser) -> None:
     source = """\
 @protocol Runnable

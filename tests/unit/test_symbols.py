@@ -809,3 +809,16 @@ def test_dart_parts_are_visible_to_library_and_importers(tmp_path: Path) -> None
         assert _resolved(table, RefRow(caller, None, "State", "", 1)) == "lib/state.dart:State"
     assert table.resolve(RefRow("lib/todo.dart", None, "emit", "", 1)) is None
     assert table.imported_files("lib/state.dart", "", "main.dart") == {"lib/state.dart"}
+
+
+def test_perl_calls_link_only_to_their_package_and_never_to_builtins() -> None:
+    greet = DefRow("lib/Zoo/Dog.pm", "greet", "Zoo.Dog", "function", 3, 5, None)
+    basename = DefRow("ack.pl", "basename", "main", "function", 10, 12, None)
+    shift = DefRow("lib/Queue.pm", "shift", "Queue", "function", 7, 9, None)
+    table = SymbolTable([greet, basename, shift], [], [])
+    # `Zoo::Dog::greet()` (qualifier already normalised to dots) reaches the sub in
+    # package `Zoo.Dog`; `File::Basename->basename` never reaches ack's own `basename`.
+    assert table.resolve(RefRow("main.pl", None, "greet", "Zoo.Dog", 4)) == greet
+    assert table.resolve(RefRow("ack.pl", None, "basename", "File.Basename", 20)) is None
+    # Bare `shift` is Perl's own, not the Queue package's sub.
+    assert table.resolve(RefRow("main.pl", None, "shift", "", 4)) is None

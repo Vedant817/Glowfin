@@ -102,6 +102,20 @@ _DART_BUILTIN_MEMBERS = frozenset(
         "completeError", "toList", "toSet", "setState",
     }
 )  # fmt: skip
+# Perl's own functions: a bare `shift`/`join` call is Perl's, even when the project
+# defines a sub of the same name in some package.
+_PERL_BUILTINS = frozenset(
+    {
+        "abs", "alarm", "atan2", "bless", "chdir", "chmod", "chomp", "chop", "chroot",
+        "chr", "close", "cos", "crypt", "defined", "delete", "die", "each", "eval",
+        "exec", "exists", "exit", "exp", "fork", "grep", "hex", "index", "int", "join",
+        "keys", "kill", "lc", "lcfirst", "length", "log", "map", "oct", "open", "ord",
+        "pop", "print", "printf", "push", "rand", "read", "ref", "reverse", "rindex",
+        "say", "scalar", "seek", "shift", "sin", "sleep", "sort", "splice", "split",
+        "sprintf", "sqrt", "substr", "system", "time", "uc", "ucfirst", "undef",
+        "unlink", "unpack", "values", "warn", "write",
+    }
+)  # fmt: skip
 _OBJC_BUILTIN_MEMBERS = frozenset(
     {
         "alloc", "init", "new", "copy", "mutableCopy", "description", "isEqual:", "count",
@@ -472,6 +486,17 @@ class SymbolTable:
         if ref.qualifier in _SELF_NAMES:  # `self.run()`; not `self.items.append()`
             same = [d for d in candidates if d.file == ref.file]
             return same[0] if len(same) == 1 else None
+        if family == "perl":
+            if not ref.qualifier and ref.name in _PERL_BUILTINS:
+                return None  # a bare `shift`/`join` is Perl's own, not a sub of that name
+            if ref.qualifier and ref.qualifier[:1].isupper():
+                # `Zoo::Dog::greet()` reaches only a sub in package `Zoo.Dog`, and
+                # `File::Basename->basename` never this project's own `basename`.
+                wanted = ref.qualifier.rsplit(".", 1)[-1]
+                matched = [
+                    d for d in candidates if d.parent and d.parent.rsplit(".", 1)[-1] == wanted
+                ]
+                return matched[0] if len(matched) == 1 else None
         imported = self.imports.get(ref.file, {})
         if ref.qualifier:
             if root in imported:
