@@ -875,6 +875,16 @@ def test_perl_calls_skip_packages_and_scoped_lookup_stays_in_its_container() -> 
     assert table.lookup("other::sort") == []
 
 
+def test_lookup_puts_the_exact_full_name_first() -> None:
+    other = DefRow("lib/Mojo/Server/PSGI.pm", "run", "Mojo.Server.PSGI", "function", 1, 3, None)
+    exact = DefRow(
+        "lib/Mojolicious/Command/psgi.pm", "run", "Mojolicious.Command.psgi", "function", 1, 3, None
+    )
+    table = SymbolTable([other, exact], [], [])
+    # Both match the last container part; the exact full name comes first.
+    assert table.lookup("Mojolicious::Command::psgi::run") == [exact, other]
+
+
 def test_solidity_calls_link_only_to_a_known_contract() -> None:
     files = {
         "src/Base.sol": """\

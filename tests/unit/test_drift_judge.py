@@ -488,3 +488,32 @@ def test_ocaml_comments_are_documentation() -> None:
     assert flags("(* a (* b *) c *) let x = 1") == [False]
     # `(*` is a pointer in C.
     assert documentation_lines(["(*f)(x);", "x = 1;"], "c") == [False, False]
+
+
+def test_perl_pod_is_documentation() -> None:
+    from glowfin.drift.judge import documentation_lines
+
+    def flags(*lines: str) -> list[bool]:
+        return documentation_lines(lines, "perl")
+
+    assert flags("=head1 NAME", "", "Docs.", "=cut", "sub greet { }") == [
+        True,
+        True,
+        True,
+        True,
+        False,
+    ]
+    # Starting inside POD, closed by `=cut` after prose.
+    assert flags("pod prose", "=cut", "my $x = 1;") == [True, True, False]
+    assert flags("=pod", "Text", "=cut", "=head1 FROM", "More", "=cut", "1;") == [
+        True,
+        True,
+        True,
+        True,
+        True,
+        True,
+        False,
+    ]
+    assert flags("my $x = 1;", "# note") == [False, True]
+    # An assignment never starts POD, and nothing after `__END__` is code.
+    assert flags("$x =~ s/^=//;", "__END__", "=head1 not code") == [False, True, True]
