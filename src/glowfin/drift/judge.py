@@ -542,7 +542,8 @@ def _perl_documentation_lines(lines: Sequence[str]) -> list[bool]:
             flags.append(True)
             ended = True
             continue
-        flags.append(bool(COMMENT_LINE_RE.match(line)))
+        # In Perl only `#` starts a comment: `#my $x` is one, `// 30` is code.
+        flags.append(line.lstrip().startswith("#"))
     return flags
 
 

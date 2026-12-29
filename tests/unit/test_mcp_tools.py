@@ -377,6 +377,17 @@ def test_call_sites_and_calls_are_per_definition_not_per_chunk(tmp_path: Path) -
     ]
 
 
+def test_ranked_definitions_puts_the_exact_colon_name_first() -> None:
+    from glowfin.mcp.tools import _ranked_definitions
+
+    other = DefRow("lib/Mojo/Server/PSGI.pm", "run", "Mojo.Server.PSGI", "function", 1, 3, None)
+    exact = DefRow(
+        "lib/Mojolicious/Command/psgi.pm", "run", "Mojolicious.Command.psgi", "function", 1, 3, None
+    )
+    table = SymbolTable([other, exact], [], [])
+    assert _ranked_definitions(table, "Mojolicious::Command::psgi::run") == [exact, other]
+
+
 async def test_find_symbol_suggests_similar_names(tmp_path: Path) -> None:
     record = repo(tmp_path, "flask")
     state = FakeState(FakeMetadata([record]), symbols_fixture(Path(record.source)))

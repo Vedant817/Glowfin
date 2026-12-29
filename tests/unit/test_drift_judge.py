@@ -515,5 +515,7 @@ def test_perl_pod_is_documentation() -> None:
         False,
     ]
     assert flags("my $x = 1;", "# note") == [False, True]
+    # In Perl only `#` starts a comment, with or without a space after it.
+    assert flags("#my $old = 5;", "// 30", "my $y = $x // 30;") == [True, False, False]
     # An assignment never starts POD, and nothing after `__END__` is code.
     assert flags("$x =~ s/^=//;", "__END__", "=head1 not code") == [False, True, True]
