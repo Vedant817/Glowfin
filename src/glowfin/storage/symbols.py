@@ -318,6 +318,12 @@ class SymbolTable:
         self._type_names = {d.name for d in defs if d.kind in _TYPE_KINDS}
         # Modules the repository itself defines (`module HTTP`), by qualified name.
         self._repo_modules = {d.qualified_name for d in defs if d.kind == "module"}
+        # Package main modules: `module HTTP` defined in `HTTP.jl`, with that file's folder.
+        self._main_modules = [
+            (d.qualified_name, posixpath.dirname(d.file))
+            for d in defs
+            if d.kind == "module" and posixpath.splitext(posixpath.basename(d.file))[0] == d.name
+        ]
         self._go_reach: dict[tuple[str, str], bool] = {}
         # OCaml functions by folder, modules and name; and, for `Lib.Foo.run`, by the name of the
         # folder (after a None, which no folder is called).
@@ -503,12 +509,30 @@ class SymbolTable:
                     return plain[0] if len(plain) == 1 else None
                 return None
             if not ref.qualifier:
-                # A bare call reaches unqualified definitions and this repository's
-                # own modules, not a foreign qualifier: plain `length(x)` is not
-                # `Base.length(f::Foo)`, and the `copy` in `Base.copy` is not itself.
-                # Only real `module` blocks count as the surrounding module.
+                # A bare call reaches definitions without a module, those in a module
+                # the calling file itself defines, or — when it defines none — those
+                # in its package's main module (`module HTTP` in `HTTP.jl`, whose
+                # folder holds the calling file). Plain `length(x)` is not
+                # `Base.length(f::Foo)`, and the `copy` in `Base.copy` is not itself:
+                # only real `module` blocks count as the surrounding module.
+                own_modules = {
+                    d.qualified_name for d in self.by_file.get(ref.file, ()) if d.kind == "module"
+                }
+                if own_modules:
+                    allowed = own_modules
+                else:
+                    folder = posixpath.dirname(ref.file)
+                    allowed = {
+                        name
+                        for name, main_dir in self._main_modules
+                        if not main_dir or folder == main_dir or folder.startswith(main_dir + "/")
+                    }
                 candidates = [
-                    d for d in candidates if not d.parent or d.parent in self._repo_modules
+                    d
+                    for d in candidates
+                    if not d.parent
+                    or d.parent in allowed
+                    or any(d.parent.startswith(module + ".") for module in allowed)
                 ]
                 if not candidates:
                     return None

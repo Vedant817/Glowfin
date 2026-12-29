@@ -860,6 +860,23 @@ def test_julia_own_module_definitions_link_without_the_module_name() -> None:
     assert table.resolve(RefRow("src/base.jl", None, "copy", "", 2)) is None
 
 
+def test_julia_bare_calls_reach_only_own_or_main_module_definitions() -> None:
+    http = DefRow("src/HTTP.jl", "HTTP", "", "module", 1, 30, None)
+    serve = DefRow("src/HTTP.jl", "serve", "HTTP", "function", 10, 20, None)
+    websockets = DefRow("WebSockets/WebSockets.jl", "WebSockets", "", "module", 1, 30, None)
+    isready = DefRow("WebSockets/WebSockets.jl", "isready", "WebSockets", "function", 5, 7, None)
+    testselect = DefRow("test/Select.jl", "TestSelect", "", "module", 1, 30, None)
+    fun = DefRow("test/Select.jl", "fun", "TestSelect", "function", 5, 7, None)
+    table = SymbolTable([http, serve, websockets, isready, testselect, fun], [], [])
+    # From a file in the HTTP package (which defines no module itself), a bare call
+    # reaches the package's main module HTTP, not WebSockets or a test module.
+    assert table.resolve(RefRow("src/http/Types.jl", None, "serve", "", 8)) == serve
+    assert table.resolve(RefRow("src/http/Types.jl", None, "isready", "", 8)) is None
+    assert table.resolve(RefRow("test/other.jl", None, "fun", "", 8)) is None
+    # A file that defines its own module reaches that module's definitions.
+    assert table.resolve(RefRow("test/Select.jl", None, "fun", "", 9)) == fun
+
+
 def test_solidity_calls_link_only_to_a_known_contract() -> None:
     files = {
         "src/Base.sol": """\
