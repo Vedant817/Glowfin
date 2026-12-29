@@ -112,8 +112,8 @@ _PERL_BUILTINS = frozenset(
         "cos", "crypt", "dbmclose", "dbmopen", "defined", "delete", "die", "dump", "each",
         "eof", "eval", "exec", "exists", "exit", "exp", "fcntl", "fileno", "flock", "fork",
         "format", "formline", "getc", "getlogin", "getpeername", "getpgrp", "getppid",
-        "getpriority", "getsockname", "getsockopt", "glob", "grep", "hex", "index", "int",
-        "join", "keys", "kill", "lc", "lcfirst", "length", "link", "listen", "localtime",
+        "getpriority", "getsockname", "getsockopt", "glob", "gmtime", "grep", "hex", "index", "int",
+        "join", "keys", "kill", "lc", "lcfirst", "length", "link", "listen", "localtime", "lock",
         "log", "lstat", "map", "mkdir", "msgctl", "msgget", "msgrcv", "msgsnd", "oct",
         "open", "opendir", "ord", "pack", "pop", "pos", "print", "printf", "prototype",
         "push", "quotemeta", "rand", "read", "readdir", "readline", "readlink", "recv",
@@ -361,7 +361,9 @@ class SymbolTable:
         if container:
             wanted = normalise(container.rsplit(".", 1)[-1])
             scoped = [d for d in found if normalise(d.parent.rsplit(".", 1)[-1]) == wanted]
-            return scoped or found
+            # A `::` name asks for that container only (`std::sort` is never any
+            # other `sort` in the repository); a dotted name may fall back.
+            return scoped if "::" in identifier else (scoped or found)
         return found
 
     def defs_in(self, file: str) -> list[DefRow]:
@@ -492,6 +494,10 @@ class SymbolTable:
         if family == "objc" and ref.qualifier:
             candidates = [d for d in candidates if _language_family(d.file) != "c"]
         candidates = first_overloads(candidates)
+        if family == "perl":
+            # A package or class definition is never what a call reaches:
+            # `$app->plugin` is the sub, even when a package shares its short name.
+            candidates = [d for d in candidates if d.kind not in {"module", "class"}]
         if not candidates:
             return None
         root = ref.qualifier.split(".", 1)[0].split("(", 1)[0] if ref.qualifier else ""

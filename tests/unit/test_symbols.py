@@ -860,6 +860,21 @@ def test_perl_package_matching_compares_the_whole_name_and_search_finds_packages
     assert table.lookup("Zoo::Dog") == [dog]
 
 
+def test_perl_calls_skip_packages_and_scoped_lookup_stays_in_its_container() -> None:
+    plugin = DefRow("lib/Mojolicious.pm", "plugin", "Mojolicious", "function", 3, 5, None)
+    package = DefRow(
+        "lib/Mojolicious/generate.pm", "plugin", "Mojolicious.generate", "module", 1, 1, None
+    )
+    std_sort = DefRow("src/sort.cpp", "sort", "std", "function", 1, 3, None)
+    own_sort = DefRow("src/util.py", "sort", "", "function", 1, 3, None)
+    table = SymbolTable([plugin, package, std_sort, own_sort], [], [])
+    # `$app->plugin` reaches the sub, not the package that shares its short name.
+    assert table.resolve(RefRow("main.pl", None, "plugin", "app", 4)) == plugin
+    # `std::sort` finds only the sort in `std`, never any other sort in the repo.
+    assert table.lookup("std::sort") == [std_sort]
+    assert table.lookup("other::sort") == []
+
+
 def test_solidity_calls_link_only_to_a_known_contract() -> None:
     files = {
         "src/Base.sol": """\
