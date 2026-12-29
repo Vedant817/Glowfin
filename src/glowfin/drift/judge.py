@@ -490,6 +490,8 @@ def documentation_lines(lines: Sequence[str], language: str = "") -> list[bool]:
     docstrings, also when the lines start inside one (an excerpt cut out of a long function)."""
     if language == "ocaml":
         return _ocaml_documentation_lines(lines)
+    if language == "julia":
+        return _julia_documentation_lines(lines)
     flags: list[bool] = []
     closing = _starts_inside(lines)  # the delimiter that ends the comment or docstring we're in
     for line in lines:
@@ -512,6 +514,48 @@ def documentation_lines(lines: Sequence[str], language: str = "") -> list[bool]:
             continue
         flags.append(bool(COMMENT_LINE_RE.match(line)))
     return flags
+
+
+def _julia_documentation_lines(lines: Sequence[str]) -> list[bool]:
+    """Which of ``lines`` are documentation, not code: ``#`` comments, ``#= ... =#`` block
+    comments (which nest), and docstrings, which in Julia stand above their definition."""
+    flags: list[bool] = []
+    in_docstring = _julia_starts_in_docstring(lines)
+    changes = [line.count("#=") - line.count("=#") for line in lines]
+    depth = max(0, -min(accumulate(changes, initial=0)))
+    for line in lines:
+        stripped = line.strip()
+        if in_docstring:
+            flags.append(True)
+            if '"""' in line:
+                in_docstring = False
+            continue
+        if depth > 0:
+            flags.append(True)
+            depth += line.count("#=") - line.count("=#")
+            continue
+        if stripped.startswith("#="):
+            flags.append(True)
+            depth = line.count("#=") - line.count("=#")
+            continue
+        if stripped.startswith('"""'):
+            flags.append(True)
+            in_docstring = stripped.count('"""') < 2
+            continue
+        flags.append(bool(COMMENT_LINE_RE.match(line)))
+    return flags
+
+
+def _julia_starts_in_docstring(lines: Sequence[str]) -> bool:
+    """Whether ``lines`` start inside a docstring: its closing ``\"\"\"`` comes first."""
+    for line in lines:
+        if '"""' not in line:
+            continue
+        stripped = line.strip()
+        if stripped.startswith('"""') or line.count('"""') != 1:
+            return False
+        return not _OPENS_STRING_RE.search(stripped.split('"""', 1)[0])
+    return False
 
 
 def _ocaml_documentation_lines(lines: Sequence[str]) -> list[bool]:

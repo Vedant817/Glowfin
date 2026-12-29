@@ -527,13 +527,7 @@ class SymbolTable:
                         for name, main_dir in self._main_modules
                         if not main_dir or folder == main_dir or folder.startswith(main_dir + "/")
                     }
-                candidates = [
-                    d
-                    for d in candidates
-                    if not d.parent
-                    or d.parent in allowed
-                    or any(d.parent.startswith(module + ".") for module in allowed)
-                ]
+                candidates = [d for d in candidates if not d.parent or d.parent in allowed]
                 if not candidates:
                     return None
         imported = self.imports.get(ref.file, {})

@@ -488,3 +488,33 @@ def test_ocaml_comments_are_documentation() -> None:
     assert flags("(* a (* b *) c *) let x = 1") == [False]
     # `(*` is a pointer in C.
     assert documentation_lines(["(*f)(x);", "x = 1;"], "c") == [False, False]
+
+
+def test_julia_docstrings_and_block_comments_are_documentation() -> None:
+    from glowfin.drift.judge import documentation_lines
+
+    def flags(*lines: str) -> list[bool]:
+        return documentation_lines(lines, "julia")
+
+    # The docstring stands above the definition, not below it as in Python.
+    assert flags('"""Measure x."""', "function measure(x)", "    return x", "end") == [
+        True,
+        False,
+        False,
+        False,
+    ]
+    assert flags('"""', "Measures x.", '"""', "function measure(x)") == [True, True, True, False]
+    # Starting inside a docstring, closed after prose on the same line.
+    assert flags('doc prose"""', "x = 1") == [True, False]
+    # `#= ... =#` block comments nest, and can start before the excerpt does.
+    assert flags("#= block", "still comment =#", "x = 1") == [True, True, False]
+    assert flags("#= outer", "#= inner =# still outer", "=#", "x = 1") == [
+        True,
+        True,
+        True,
+        False,
+    ]
+    assert flags("more comment =#", "x = 1") == [True, False]
+    assert flags("# note", "x = 1") == [True, False]
+    # A string the code opens is code, not a docstring.
+    assert flags('text = """', "body", '"""')[0] is False

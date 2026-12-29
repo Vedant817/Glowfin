@@ -877,6 +877,15 @@ def test_julia_bare_calls_reach_only_own_or_main_module_definitions() -> None:
     assert table.resolve(RefRow("test/Select.jl", None, "fun", "", 9)) == fun
 
 
+def test_julia_bare_calls_do_not_reach_qualified_definitions_under_own_module() -> None:
+    tables = DefRow("test/tables.jl", "TestTables", "", "module", 1, 30, None)
+    size = DefRow("test/tables.jl", "size", "TestTables.Base", "function", 5, 7, None)
+    table = SymbolTable([tables, size], [], [])
+    # `TestTables.Base` starts with this file's module name, but `Base` is a
+    # qualifier, not a module block: `size(df)` here is not that method.
+    assert table.resolve(RefRow("test/tables.jl", None, "size", "", 12)) is None
+
+
 def test_solidity_calls_link_only_to_a_known_contract() -> None:
     files = {
         "src/Base.sol": """\
