@@ -106,14 +106,25 @@ _DART_BUILTIN_MEMBERS = frozenset(
 # defines a sub of the same name in some package.
 _PERL_BUILTINS = frozenset(
     {
-        "abs", "alarm", "atan2", "bless", "chdir", "chmod", "chomp", "chop", "chroot",
-        "chr", "close", "cos", "crypt", "defined", "delete", "die", "each", "eval",
-        "exec", "exists", "exit", "exp", "fork", "grep", "hex", "index", "int", "join",
-        "keys", "kill", "lc", "lcfirst", "length", "log", "map", "oct", "open", "ord",
-        "pop", "print", "printf", "push", "rand", "read", "ref", "reverse", "rindex",
-        "say", "scalar", "seek", "shift", "sin", "sleep", "sort", "splice", "split",
-        "sprintf", "sqrt", "substr", "system", "time", "uc", "ucfirst", "undef",
-        "unlink", "unpack", "values", "warn", "write",
+        "abs", "accept", "alarm", "atan2", "bind", "binmode", "bless", "caller", "chdir",
+        "chmod", "chomp", "chop", "chown", "chr", "chroot", "close", "closedir", "connect",
+        "cos", "crypt", "dbmclose", "dbmopen", "defined", "delete", "die", "dump", "each",
+        "eof", "eval", "exec", "exists", "exit", "exp", "fcntl", "fileno", "flock", "fork",
+        "format", "formline", "getc", "getlogin", "getpeername", "getpgrp", "getppid",
+        "getpriority", "getsockname", "getsockopt", "glob", "grep", "hex", "index", "int",
+        "join", "keys", "kill", "lc", "lcfirst", "length", "link", "listen", "localtime",
+        "log", "lstat", "map", "mkdir", "msgctl", "msgget", "msgrcv", "msgsnd", "oct",
+        "open", "opendir", "ord", "pack", "pop", "pos", "print", "printf", "prototype",
+        "push", "quotemeta", "rand", "read", "readdir", "readline", "readlink", "recv",
+        "ref", "rename", "require", "reset", "reverse", "rewinddir", "rindex", "rmdir",
+        "say", "scalar", "seek", "seekdir", "select", "semctl", "semget", "semop", "send",
+        "setpgrp", "setpriority", "setsockname", "setsockopt", "shift", "shmctl", "shmget",
+        "shmread", "shmwrite", "shutdown", "sin", "sleep", "socket", "socketpair", "sort",
+        "splice", "split", "sprintf", "sqrt", "srand", "stat", "study", "substr", "symlink",
+        "syscall", "sysopen", "sysread", "sysseek", "system", "syswrite", "tell", "telldir",
+        "tie", "tied", "time", "times", "truncate", "uc", "ucfirst", "umask", "undef",
+        "unlink", "unpack", "unshift", "untie", "utime", "values", "vec", "wait", "waitpid",
+        "wantarray", "warn", "write",
     }
 )  # fmt: skip
 _OBJC_BUILTIN_MEMBERS = frozenset(
@@ -344,7 +355,7 @@ class SymbolTable:
 
     def lookup(self, identifier: str) -> list[DefRow]:
         """Definitions named ``identifier`` (or ``Container.name``), case/underscore-insensitive."""
-        container, _, name = identifier.rpartition(".")
+        container, _, name = identifier.replace("::", ".").rpartition(".")
         found = self.by_norm.get(normalise(name), [])
         if container:
             wanted = normalise(container.rsplit(".", 1)[-1])
@@ -492,13 +503,17 @@ class SymbolTable:
         if family == "perl":
             if not ref.qualifier and ref.name in _PERL_BUILTINS:
                 return None  # a bare `shift`/`join` is Perl's own, not a sub of that name
-            if ref.qualifier and ref.qualifier[:1].isupper():
-                # `Zoo::Dog::greet()` reaches only a sub in package `Zoo.Dog`, and
-                # `File::Basename->basename` never this project's own `basename`.
-                wanted = ref.qualifier.rsplit(".", 1)[-1]
-                matched = [
-                    d for d in candidates if d.parent and d.parent.rsplit(".", 1)[-1] == wanted
-                ]
+            if (
+                ref.qualifier
+                and ref.qualifier[:1].isupper()
+                # Only a plain package name decides by package; a chained call
+                # (`Zoo::Dog->new->greet`) falls through to the usual linking.
+                and re.fullmatch(r"[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*", ref.qualifier)
+            ):
+                # Compare the whole name: `Mojo::IOLoop::Server->new` is not
+                # `Mojo::Server`'s `new`, and `File::Basename->basename` never
+                # reaches this project's own `basename`.
+                matched = [d for d in candidates if d.parent == ref.qualifier]
                 return matched[0] if len(matched) == 1 else None
         imported = self.imports.get(ref.file, {})
         if ref.qualifier:

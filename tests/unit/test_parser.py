@@ -235,6 +235,8 @@ sub outside {
     defs = _defs(parsed)
 
     assert defs["Zoo.Dog"].kind == "module"  # one separator everywhere, not `Zoo::Dog`
+    assert defs["Zoo.Dog"].name == "Dog"  # stored so searching `Zoo::Dog` finds it
+    assert defs["Zoo.Dog"].parent == "Zoo"
     assert defs["Zoo.Dog.greet"].parent == "Zoo.Dog"
     assert defs["Zoo.Dog.fetch"].parent == "Zoo.Dog"
     assert defs["In.inside"].parent == "In"

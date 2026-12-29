@@ -568,13 +568,20 @@ class _Extractor:
             definition.parent = self._go_receiver(node)  # `func (c *Command) Run()`: Command.Run
         if self.grammar == "perl" and node.type in {"package_statement", "class_statement"}:
             # One separator everywhere: `Zoo::Dog` here, `Zoo.Dog` in a call qualifier.
-            definition.name = definition.name.replace("::", ".")
+            # Stored as name `Dog` in parent `Zoo`, so `Zoo::Dog` is searchable.
+            full = definition.name.replace("::", ".")
             if node.type == "package_statement" and not any(
                 c.type == "block" for c in node.named_children
             ):
                 # `package Foo;` applies to the subs that follow it in the file; the
                 # block form (`package Foo { ... }`) holds its subs as children instead.
-                self._current_package = definition.name
+                self._current_package = full
+            if "." in full:
+                prefix, _, last = full.rpartition(".")
+                definition.name = last
+                definition.parent = f"{definition.parent}.{prefix}" if definition.parent else prefix
+            else:
+                definition.name = full
         elif self.grammar == "perl" and node.type in {
             "subroutine_declaration_statement",
             "method_declaration_statement",

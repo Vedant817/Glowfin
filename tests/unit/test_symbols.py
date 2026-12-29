@@ -824,6 +824,30 @@ def test_perl_calls_link_only_to_their_package_and_never_to_builtins() -> None:
     assert table.resolve(RefRow("main.pl", None, "shift", "", 4)) is None
 
 
+def test_perl_package_matching_compares_the_whole_name_and_search_finds_packages() -> None:
+    server = DefRow(
+        "lib/Mojo/IOLoop/Server.pm", "new", "Mojo.IOLoop.Server", "function", 1, 3, None
+    )
+    other = DefRow("lib/Mojo/Server.pm", "new", "Mojo.Server", "function", 1, 3, None)
+    greet = DefRow("lib/Zoo/Dog.pm", "greet", "Zoo.Dog", "function", 3, 5, None)
+    dog = DefRow("lib/Zoo/Dog.pm", "Dog", "Zoo", "module", 1, 1, None)
+    unshift = DefRow("lib/Queue.pm", "unshift", "Queue", "function", 1, 3, None)
+    pack = DefRow("lib/Queue.pm", "pack", "Queue", "function", 1, 3, None)
+    stat = DefRow("lib/Queue.pm", "stat", "Queue", "function", 1, 3, None)
+    mkdir = DefRow("lib/Queue.pm", "mkdir", "Queue", "function", 1, 3, None)
+    table = SymbolTable([server, other, greet, dog, unshift, pack, stat, mkdir], [], [])
+    # The whole package name must match, not just its last part.
+    assert table.resolve(RefRow("main.pl", None, "new", "Mojo.IOLoop.Server", 4)) == server
+    assert table.resolve(RefRow("main.pl", None, "new", "Mojo.Server", 4)) == other
+    # A chained call's qualifier is not a plain package name, so it still links.
+    assert table.resolve(RefRow("main.pl", None, "greet", "Zoo.Dog->new()", 4)) == greet
+    # More perlfunc built-ins never resolve to project subs either.
+    for name in ("unshift", "pack", "stat", "mkdir"):
+        assert table.resolve(RefRow("main.pl", None, name, "", 4)) is None
+    # Searching `Zoo::Dog` finds the package stored as `Dog` in `Zoo`.
+    assert table.lookup("Zoo::Dog") == [dog]
+
+
 def test_solidity_calls_link_only_to_a_known_contract() -> None:
     files = {
         "src/Base.sol": """\
