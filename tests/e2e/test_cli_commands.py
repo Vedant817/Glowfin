@@ -20,7 +20,7 @@ from glowfin.cli import _common, warm
 from glowfin.cli._common import configured_models, display_path
 from glowfin.config import credentials_path, get_config
 from glowfin.server import create_app
-from glowfin.storage.paths import data_fingerprint
+from glowfin.storage.paths import data_fingerprint, repo_dir
 from tests.e2e.conftest import index_demo, make_state
 
 _ANSWER = "The handle_route function dispatches to resolve [C1:1-2]."
@@ -192,14 +192,175 @@ def test_remove_asks_first_and_leaves_the_folder(indexed: tuple[Any, str], tmp_p
     assert "No repositories yet" in run("list").output
 
 
+@pytest.fixture
+def collision(
+    indexed: tuple[Any, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Any, str, str]:
+    """Run from inside demo, which has a folder web/, with another repository named web."""
+    state, demo_id = indexed
+    (tmp_path / "demo" / "web").mkdir()
+    other = tmp_path / "elsewhere" / "web"
+    other.mkdir(parents=True)
+    (other / "routes.py").write_text((tmp_path / "demo" / "router.py").read_text())
+    web_id = state.pipeline.index(other, name="web").repo_id
+    state.metadata.create_conversation("chat", demo_id, "About demo")
+    state.metadata.save_drift_report(demo_id, {"counts": {}})
+    monkeypatch.chdir(tmp_path / "demo")
+    return state, demo_id, web_id
+
+
+def test_status_prefers_a_name_to_a_subfolder(collision: tuple[Any, str, str]) -> None:
+    result = run("status", "web", "--json")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["id"] == collision[2]
+
+
+def test_ask_prefers_a_name_to_a_subfolder(collision: tuple[Any, str, str]) -> None:
+    result = run("ask", "how does routing work", "--repo", "web", "--json")
+    assert json.loads(result.stdout)["repo"]["name"] == "web", result.output
+
+
+def test_remove_prefers_a_name_to_a_subfolder(collision: tuple[Any, str, str]) -> None:
+    state, demo_id, web_id = collision
+    state.metadata.create_conversation("web-chat", web_id, "About web")
+    state.metadata.save_drift_report(web_id, {"counts": {}})
+    assert repo_dir(state.data_dir, demo_id).exists()
+    assert repo_dir(state.data_dir, web_id).exists()
+    result = run("remove", "web", "--yes")
+    assert result.exit_code == 0, result.output
+    assert state.metadata.get_repo(web_id) is None
+    assert not repo_dir(state.data_dir, web_id).exists()
+    assert not state.metadata.list_conversations(web_id)
+    assert state.metadata.latest_drift_report(web_id) is None
+    assert state.metadata.get_repo(demo_id) is not None
+    assert repo_dir(state.data_dir, demo_id).exists()
+    assert len(state.metadata.list_conversations(demo_id)) == 1
+    assert state.metadata.latest_drift_report(demo_id) is not None
+
+
+@pytest.mark.parametrize(
+    ("cwd", "target"), [("", "demo/svc"), ("", "demo/router.py"), ("demo/svc", ".")]
+)
+def test_remove_refuses_a_path_inside_a_repository(
+    indexed: tuple[Any, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cwd: str,
+    target: str,
+) -> None:
+    state, repo_id = indexed
+    (tmp_path / "demo" / "svc").mkdir()
+    state.metadata.create_conversation("chat", repo_id, "About demo")
+    state.metadata.save_drift_report(repo_id, {"counts": {}})
+    source = tmp_path / "demo" / "router.py"
+    contents = source.read_text()
+    assert repo_dir(state.data_dir, repo_id).exists()
+    monkeypatch.chdir(tmp_path / cwd)
+    result = run("remove", target, "--yes")
+    assert result.exit_code == 2, result.output
+    assert f"all of demo: glowfin remove {repo_id[:8]}" in " ".join(result.stderr.split())
+    assert state.metadata.get_repo(repo_id) is not None
+    assert repo_dir(state.data_dir, repo_id).exists()
+    assert len(state.metadata.list_conversations(repo_id)) == 1
+    assert state.metadata.latest_drift_report(repo_id) is not None
+    assert source.read_text() == contents
+
+
+@pytest.mark.parametrize("target", ["demo/svc", "demo/router.py"])
+def test_remove_refuses_a_symlink_to_a_path_inside_a_repository(
+    indexed: tuple[Any, str], tmp_path: Path, target: str
+) -> None:
+    state, repo_id = indexed
+    (tmp_path / "demo" / "svc").mkdir()
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(tmp_path / target, target_is_directory=target.endswith("svc"))
+    except OSError as exc:
+        pytest.skip(f"Cannot create a symlink: {exc}")
+    state.metadata.create_conversation("chat", repo_id, "About demo")
+    state.metadata.save_drift_report(repo_id, {"counts": {}})
+    source = tmp_path / "demo" / "router.py"
+    contents = source.read_text()
+    assert repo_dir(state.data_dir, repo_id).exists()
+
+    result = run("remove", str(link), "--yes")
+
+    assert result.exit_code == 2, result.output
+    assert state.metadata.get_repo(repo_id) is not None
+    assert repo_dir(state.data_dir, repo_id).exists()
+    assert len(state.metadata.list_conversations(repo_id)) == 1
+    assert state.metadata.latest_drift_report(repo_id) is not None
+    assert source.read_text() == contents
+
+
+def test_remove_accepts_a_symlink_to_an_indexed_root(
+    indexed: tuple[Any, str], tmp_path: Path
+) -> None:
+    state, repo_id = indexed
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(tmp_path / "demo", target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"Cannot create a symlink: {exc}")
+
+    result = run("remove", str(link), "--yes")
+
+    assert result.exit_code == 0, result.output
+    assert state.metadata.get_repo(repo_id) is None
+    assert (tmp_path / "demo" / "router.py").exists()
+
+
+def test_remove_an_indexed_nested_root_preserves_the_parent(
+    indexed: tuple[Any, str], tmp_path: Path
+) -> None:
+    state, demo_id = indexed
+    nested = tmp_path / "demo" / "nested"
+    nested.mkdir()
+    source = nested / "routes.py"
+    source.write_text("def route():\n    return True\n")
+    nested_id = state.pipeline.index(nested, name="nested").repo_id
+    state.metadata.create_conversation("chat", demo_id, "About demo")
+    state.metadata.save_drift_report(demo_id, {"counts": {}})
+    assert repo_dir(state.data_dir, demo_id).exists()
+
+    result = run("remove", str(nested), "--yes")
+
+    assert result.exit_code == 0, result.output
+    assert state.metadata.get_repo(nested_id) is None
+    assert state.metadata.get_repo(demo_id) is not None
+    assert repo_dir(state.data_dir, demo_id).exists()
+    assert len(state.metadata.list_conversations(demo_id)) == 1
+    assert state.metadata.latest_drift_report(demo_id) is not None
+    assert source.read_text() == "def route():\n    return True\n"
+
+
+def test_remove_without_a_name_works_from_a_subfolder(
+    indexed: tuple[Any, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, repo_id = indexed
+    (tmp_path / "demo" / "svc").mkdir()
+    monkeypatch.chdir(tmp_path / "demo" / "svc")
+    result = run("remove", "--yes")
+    assert result.exit_code == 0, result.output
+    assert state.metadata.get_repo(repo_id) is None
+
+
 def test_config_set_show_unset(indexed: tuple[Any, str]) -> None:
     assert run("config", "set", "model", "llama-3.3-70b").exit_code == 0
     assert run("config", "set", "budget", "150,000").exit_code == 0
     assert run("config", "set", "drift.ci_mode", "yes").exit_code == 0
+    assert run("config", "set", "links.forge", "gitlab").exit_code == 0
     shown = json.loads(run("config", "show", "--json").stdout)["settings"]
     assert shown["generation"]["llm_model"] == "llama-3.3-70b"
     assert shown["generation"]["daily_token_budget"] == 150_000
     assert shown["drift"]["ci_mode"] is True
+    assert shown["links"]["forge"] == "gitlab"
+    assert run("config", "set", "links.forge", "forgejo").exit_code == 0
+    shown = json.loads(run("config", "show", "--json").stdout)["settings"]
+    assert shown["links"]["forge"] == "gitea"
+    assert run("config", "unset", "links.forge").exit_code == 0
+    shown = json.loads(run("config", "show", "--json").stdout)["settings"]
+    assert shown["links"]["forge"] is None
 
     bad = run("config", "set", "editor", "notepad")
     assert bad.exit_code == 2 and "Can't set ui.editor" in bad.stderr

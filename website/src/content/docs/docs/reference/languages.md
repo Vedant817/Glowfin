@@ -34,6 +34,7 @@ extensions are skipped.
 | Dart | `dart` | `.dart` |
 | Perl | `perl` | `.pl`, `.pm` |
 | Lua | `lua` | `.lua` |
+| Solidity | `solidity` | `.sol` |
 
 Documentation, configuration and build files:
 
