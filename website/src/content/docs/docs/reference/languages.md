@@ -34,6 +34,7 @@ extensions are skipped.
 | Dart | `dart` | `.dart` |
 | Julia | `julia` | `.jl` |
 | Lua | `lua` | `.lua` |
+| Solidity | `solidity` | `.sol` |
 
 Documentation, configuration and build files:
 

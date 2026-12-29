@@ -78,7 +78,7 @@ _IDENT_RE = re.compile(r"^[A-Za-z_][\w]*(?:(?:\.|::|#)[A-Za-z_][\w]*)*(?:\(\))?$
 _PATH_EXT_RE = re.compile(
     r"\.(py|pyi|md|rst|toml|ya?ml|json|jsonc|cfg|ini|conf|sh|bash|ts|tsx|js|jsx|mjs|cjs|go|rs|"
     r"java|kt|rb|php|cs|swift|ml|mli|c|h|cc|cpp|hpp|sql|proto|tf|lock|example|env|tmpl|tpl|j2|"
-    r"html|css|scss|vue|svelte|xml|gradle|mk|dockerfile|dart|m)$",
+    r"html|css|scss|vue|svelte|xml|gradle|mk|dockerfile|dart|m|sol)$",
     re.IGNORECASE,
 )
 _LINKED_SPAN_RE = re.compile(r"\[[^\]]*?`([^`]+)`[^\]]*\]\((https?://[^)\s]+)")
@@ -174,6 +174,12 @@ def _replaced(statement: Statement) -> set[str] | None:
         return None
     after = statement.text[statement.text.lower().index("instead of") :]
     return {span.strip() for span in re.findall(r"`([^`]+)`", after)}
+
+
+def about_the_past(statement: Statement) -> bool:
+    """Whether a statement is about the past as a whole. "`x` defaults to 5 instead of 3" names
+    the old value on purpose, but still says what the code does now."""
+    return historical(statement) and _replaced(statement) is None
 
 
 def mentions(statement: Statement, project: Project) -> list[Mention]:
