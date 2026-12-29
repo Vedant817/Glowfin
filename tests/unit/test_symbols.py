@@ -828,6 +828,26 @@ def test_julia_calls_link_only_to_their_module_and_types_keep_their_calls() -> N
     assert table.resolve(RefRow("src/types.jl", None, "Foo", "", 12)) == foo
 
 
+def test_julia_own_module_definitions_link_without_the_module_name() -> None:
+    module = DefRow("src/HTTP.jl", "HTTP", "", "module", 1, 30, None)
+    response = DefRow("src/http/Types.jl", "Response", "", "struct", 1, 4, None)
+    parentcols = DefRow("src/DataFrames.jl", "parentcols", "", "function", 40, 45, None)
+    frames = DefRow("src/DataFrames.jl", "DataFrames", "", "module", 1, 90, None)
+    helper = DefRow("src/HTTP.jl", "serve", "HTTP", "function", 10, 20, None)
+    copy = DefRow("src/base.jl", "copy", "Base", "function", 1, 3, None)
+    table = SymbolTable([module, response, parentcols, frames, helper, copy], [], [])
+    # `module HTTP` includes Types.jl, which never names the module: `HTTP.Response`
+    # still reaches the type defined there without a module, and a plain call from
+    # the included file reaches the main file's `HTTP.serve`.
+    assert table.resolve(RefRow("src/HTTP.jl", None, "Response", "HTTP", 25)) == response
+    assert table.resolve(RefRow("src/DataFrames.jl", None, "DataFrames", "", 95)) == frames
+    assert table.resolve(RefRow("src/http/Types.jl", None, "serve", "", 8)) == helper
+    assert table.resolve(RefRow("src/use.jl", None, "parentcols", "DataFrames", 3)) == parentcols
+    # Inside `Base.copy(a) = copy(a.map)`, the plain `copy` is not the method itself:
+    # `Base` here is a qualifier, not a `module` block in this repository.
+    assert table.resolve(RefRow("src/base.jl", None, "copy", "", 2)) is None
+
+
 def test_solidity_calls_link_only_to_a_known_contract() -> None:
     files = {
         "src/Base.sol": """\

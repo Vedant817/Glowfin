@@ -315,6 +315,8 @@ class SymbolTable:
         self._file_edges: Counter[tuple[str, str]] | None = None
         self._refs_by_file: dict[str, list[RefRow]] | None = None
         self._type_names = {d.name for d in defs if d.kind in _TYPE_KINDS}
+        # Modules the repository itself defines (`module HTTP`), by qualified name.
+        self._repo_modules = {d.qualified_name for d in defs if d.kind == "module"}
         self._go_reach: dict[tuple[str, str], bool] = {}
         # OCaml functions by folder, modules and name; and, for `Lib.Foo.run`, by the name of the
         # folder (after a None, which no folder is called).
@@ -489,14 +491,24 @@ class SymbolTable:
                 matched = [
                     d for d in candidates if d.parent and d.parent.rsplit(".", 1)[-1] == wanted
                 ]
-                return matched[0] if len(matched) == 1 else None
+                if matched:
+                    return matched[0] if len(matched) == 1 else None
+                if ref.qualifier in self._repo_modules or wanted in {
+                    name.rsplit(".", 1)[-1] for name in self._repo_modules
+                }:
+                    # The qualifier is this repository's own module, but the files it
+                    # includes do not name it: accept its unqualified definitions.
+                    plain = [d for d in candidates if not d.parent]
+                    return plain[0] if len(plain) == 1 else None
+                return None
             if not ref.qualifier:
-                # A bare call reaches this module's own definitions, not another
-                # module's: plain `length(x)` is not `Base.length(f::Foo)`.
-                around = self.enclosing(ref.file, ref.line)
-                chain = (around.qualified_name if around else "").split(".")
-                prefixes = {".".join(chain[:i]) for i in range(len(chain) + 1)}
-                candidates = [d for d in candidates if d.parent in prefixes]
+                # A bare call reaches unqualified definitions and this repository's
+                # own modules, not a foreign qualifier: plain `length(x)` is not
+                # `Base.length(f::Foo)`, and the `copy` in `Base.copy` is not itself.
+                # Only real `module` blocks count as the surrounding module.
+                candidates = [
+                    d for d in candidates if not d.parent or d.parent in self._repo_modules
+                ]
                 if not candidates:
                     return None
         imported = self.imports.get(ref.file, {})

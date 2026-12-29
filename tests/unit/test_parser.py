@@ -258,6 +258,8 @@ function Base.:+(a::Int, b::Int)
     return a + b
 end
 
+Base.:(==)(a::Int, b::Int) = a == b
+
 function declared end
 
 function use_all(x)
@@ -273,6 +275,7 @@ reset!(x) = x
     assert defs["Foo"].kind == "function"
     assert defs["Base.+"].parent == "Base"
     assert all(d.qualified_name == "Base.+" for d in parsed.walk() if d.name == "+")
+    assert defs["Base.=="].parent == "Base"  # the operator inside `:(==)` is the name
     assert defs["declared"].kind == "function"  # `function declared(x) end` has no call
     assert defs["reset!"].kind == "function"
 

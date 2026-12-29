@@ -636,10 +636,13 @@ class _Extractor:
         return self._julia_part_name(callee)
 
     def _julia_part_name(self, node: Node) -> str:
-        if node.type == "quote_expression":  # `Base.:+`: the operator inside the quote
-            for child in node.named_children:
+        if node.type == "quote_expression":  # `Base.:+`, `Base.:(==)`: look inside, too
+            stack = list(node.named_children)
+            while stack:
+                child = stack.pop(0)
                 if child.type == "operator":
                     return self._text(child)
+                stack[0:0] = child.named_children
             return ""
         if node.type in {"identifier", "operator"}:
             return self._text(node)
