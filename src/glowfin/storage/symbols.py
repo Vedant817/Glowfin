@@ -356,25 +356,25 @@ class SymbolTable:
 
     def lookup(self, identifier: str) -> list[DefRow]:
         """Definitions named ``identifier`` (or ``Container.name``), case/underscore-insensitive."""
-        # A language may keep `::` in a type's own name (`class Foo::Bar` in Ruby,
-        # `DBImpl::Writer` in C++): try the whole name before splitting it.
-        whole = self.by_norm.get(normalise(identifier), [])
-        if whole:
-            return whole
-        dotted = identifier.replace("::", ".")
-        container, _, name = dotted.rpartition(".")
+        container, _, name = identifier.rpartition(".")
         found = self.by_norm.get(normalise(name), [])
         if container:
             wanted = normalise(container.rsplit(".", 1)[-1])
             scoped = [d for d in found if normalise(d.parent.rsplit(".", 1)[-1]) == wanted]
-            # A `::` name asks for that container only (`std::sort` is never any
-            # other `sort` in the repository); a dotted name may fall back.
-            results = scoped if "::" in identifier else (scoped or found)
+            results = scoped or found
         else:
             results = found
-        # The definition whose full name matches exactly comes first.
+        if results or "::" not in identifier:
+            return results
+        # A `::` name that did not match as written (a Perl package or `std::sort`):
+        # scope it by `::` and put the exact full name first.
+        dotted = identifier.replace("::", ".")
+        container, _, name = dotted.rpartition(".")
+        found = self.by_norm.get(normalise(name), [])
+        wanted = normalise(container.rsplit(".", 1)[-1])
+        scoped = [d for d in found if normalise(d.parent.rsplit(".", 1)[-1]) == wanted]
         exact = normalise(dotted)
-        return sorted(results, key=lambda d: normalise(d.qualified_name) != exact)
+        return sorted(scoped, key=lambda d: normalise(d.qualified_name) != exact)
 
     def defs_in(self, file: str) -> list[DefRow]:
         """Every definition in ``file``, in source order."""

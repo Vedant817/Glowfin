@@ -882,10 +882,20 @@ def test_lookup_keeps_a_ruby_class_whose_own_name_holds_colons() -> None:
     facts = file_symbols(parsed, [])
     table = SymbolTable(facts.defs, facts.refs, [])
     klass = next(d for d in facts.defs if d.kind == "class")
-    # `Foo::Bar` is the class's whole name, not `Bar` in `Foo`.
+    method = next(d for d in facts.defs if d.kind == "method")
+    # `Foo::Bar` is the class's whole name, not `Bar` in `Foo`, and its methods still resolve.
     assert klass.name == "Foo::Bar"
     assert table.lookup("Foo::Bar") == [klass]
+    assert table.lookup("Foo::Bar.run") == [method]
     assert table.lookup("Bar") == []
+
+
+def test_lookup_finds_a_method_even_with_a_dotted_heading() -> None:
+    heading = parse_document("docs/api.md", "# Flask.run\n\nStarts the server.\n", "markdown")
+    method = DefRow("src/flask/app.py", "run", "Flask", "method", 10, 20, None)
+    table = SymbolTable([*file_symbols(heading, []).defs, method], [], [])
+    # A docs heading named `Flask.run` must not hide the real `Flask.run` method.
+    assert table.lookup("Flask.run") == [method]
 
 
 def test_lookup_puts_the_exact_full_name_first() -> None:
