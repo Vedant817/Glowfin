@@ -875,6 +875,19 @@ def test_perl_calls_skip_packages_and_scoped_lookup_stays_in_its_container() -> 
     assert table.lookup("other::sort") == []
 
 
+def test_lookup_keeps_a_ruby_class_whose_own_name_holds_colons() -> None:
+    parsed = TreeSitterParser().parse_file(
+        "lib/foo.rb", "class Foo::Bar\n  def run\n    1\n  end\nend\n", "ruby"
+    )
+    facts = file_symbols(parsed, [])
+    table = SymbolTable(facts.defs, facts.refs, [])
+    klass = next(d for d in facts.defs if d.kind == "class")
+    # `Foo::Bar` is the class's whole name, not `Bar` in `Foo`.
+    assert klass.name == "Foo::Bar"
+    assert table.lookup("Foo::Bar") == [klass]
+    assert table.lookup("Bar") == []
+
+
 def test_lookup_puts_the_exact_full_name_first() -> None:
     other = DefRow("lib/Mojo/Server/PSGI.pm", "run", "Mojo.Server.PSGI", "function", 1, 3, None)
     exact = DefRow(

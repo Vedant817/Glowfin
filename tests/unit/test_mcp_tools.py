@@ -388,6 +388,18 @@ def test_ranked_definitions_puts_the_exact_colon_name_first() -> None:
     assert _ranked_definitions(table, "Mojolicious::Command::psgi::run") == [exact, other]
 
 
+def test_ranked_definitions_looks_up_the_original_name_and_keeps_colon_types() -> None:
+    from glowfin.mcp.tools import _ranked_definitions
+
+    std_sort = DefRow("src/sort.cpp", "sort", "std", "function", 1, 3, None)
+    other_sort = DefRow("src/util.py", "sort", "", "function", 1, 3, None)
+    ruby_type = DefRow("lib/foo.rb", "Foo::Bar", "", "class", 1, 5, None)
+    table = SymbolTable([std_sort, other_sort, ruby_type], [], [])
+    # `std::sort` finds only the sort in `std`; a `::` type's own name is found whole.
+    assert _ranked_definitions(table, "std::sort") == [std_sort]
+    assert _ranked_definitions(table, "Foo::Bar") == [ruby_type]
+
+
 async def test_find_symbol_suggests_similar_names(tmp_path: Path) -> None:
     record = repo(tmp_path, "flask")
     state = FakeState(FakeMetadata([record]), symbols_fixture(Path(record.source)))

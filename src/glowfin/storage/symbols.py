@@ -356,6 +356,11 @@ class SymbolTable:
 
     def lookup(self, identifier: str) -> list[DefRow]:
         """Definitions named ``identifier`` (or ``Container.name``), case/underscore-insensitive."""
+        # A language may keep `::` in a type's own name (`class Foo::Bar` in Ruby,
+        # `DBImpl::Writer` in C++): try the whole name before splitting it.
+        whole = self.by_norm.get(normalise(identifier), [])
+        if whole:
+            return whole
         dotted = identifier.replace("::", ".")
         container, _, name = dotted.rpartition(".")
         found = self.by_norm.get(normalise(name), [])
