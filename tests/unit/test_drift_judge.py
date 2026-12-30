@@ -529,6 +529,32 @@ def test_julia_docstrings_and_block_comments_are_documentation() -> None:
         False,
         False,
     ]
+    # The closing quotes also stand above a short definition, `mutable struct` and
+    # `Base.@kwdef struct`: lines right above and below are not blank, the one
+    # above is not `end`, and the one below is not indented.
+    assert flags("Measures x.", '"""', "f(x) = 2x") == [True, True, False]
+    assert flags("A point.", '"""', "mutable struct Point", "    x::Int", "end") == [
+        True,
+        True,
+        False,
+        False,
+        False,
+    ]
+    assert flags("Params.", '"""', "Base.@kwdef struct Params", "    a::Int = 1", "end") == [
+        True,
+        True,
+        False,
+        False,
+        False,
+    ]
+    # After `end`, the same lone quotes open the next docstring instead.
+    assert flags("function f(x)", "    x + 1", "end", '"""', "Docs for the next one") == [
+        False,
+        False,
+        False,
+        True,
+        True,
+    ]
     # A string the code opens stays code until it closes; what follows stays code.
     assert flags('q = """', "body", '"""', "x = 1") == [False, False, False, False]
     assert flags('"""Docs."""', 'q = """', "body", '"""', "function f(x)") == [

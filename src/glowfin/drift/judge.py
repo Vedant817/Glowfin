@@ -555,12 +555,6 @@ def _julia_documentation_lines(lines: Sequence[str]) -> list[bool]:
     return flags
 
 
-# What a Julia docstring stands above: a definition (or an attribute on one).
-_JULIA_DEFINITION_RE = re.compile(
-    r"(?:function|macro|struct|module|abstract|primitive|const)\b|^@\w+\s+(?:function|macro|struct)\b"
-)
-
-
 def _julia_starts_in_docstring(lines: Sequence[str]) -> bool:
     """Whether ``lines`` start inside a docstring: its closing ``\"\"\"`` comes first."""
     for i, line in enumerate(lines):
@@ -570,10 +564,17 @@ def _julia_starts_in_docstring(lines: Sequence[str]) -> bool:
         if line.count('"""') != 1:
             return False
         if stripped.startswith('"""'):
-            # A lone `"""` with text above it and a definition below it closes a
-            # docstring the excerpt started inside; otherwise it opens one.
-            below = next((x.strip() for x in lines[i + 1 :] if x.strip()), "")
-            return any(x.strip() for x in lines[:i]) and bool(_JULIA_DEFINITION_RE.match(below))
+            # A lone `"""` closes a docstring the excerpt started inside when the
+            # lines right above and below it are not blank, the one above is not
+            # `end`, and the one below is not indented (it documents that line).
+            above = lines[i - 1] if i > 0 else ""
+            below = lines[i + 1] if i + 1 < len(lines) else ""
+            return (
+                bool(above.strip())
+                and bool(below.strip())
+                and above.strip() != "end"
+                and not below[:1].isspace()
+            )
         return not _OPENS_STRING_RE.search(stripped.split('"""', 1)[0])
     return False
 
