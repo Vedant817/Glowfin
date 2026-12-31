@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from glowfin.ingestion.chunker import SemanticChunker
 from glowfin.ingestion.documents import parse_document
 from glowfin.ingestion.parser import TreeSitterParser
@@ -1016,3 +1018,264 @@ contract Bottom is Left, Right {
     assert calls["Left.f"] == ["Top.f"]
     assert calls["Bottom.f"] == ["Left.f"]  # the parent both bases share comes last
     assert calls["Bottom.g"] == ["Right.g", "Left.f", "Top.f"]
+
+
+def _zig_table(tmp_path: Path, files: dict[str, str]) -> SymbolTable:
+    parser, chunker = TreeSitterParser(), SemanticChunker(merge_tokens=0, min_tokens=1)
+    store = SymbolStore("repo", tmp_path)
+    facts = []
+    for path, source in files.items():
+        language = "python" if path.endswith(".py") else "zig"
+        parsed = parser.parse_file(path, source, language)
+        facts.append(file_symbols(parsed, chunker.chunk_file(parsed)))
+    store.replace_files(facts)
+    return store.load()
+
+
+def _zig_calls(table: SymbolTable, file: str) -> list[tuple[str, str | None]]:
+    out = []
+    for ref in sorted((r for r in table.refs if r.file == file), key=lambda r: r.line):
+        target = table.resolve(ref)
+        found = f"{target.file}:{target.qualified_name}" if target else None
+        out.append((ref.name, found))
+    return out
+
+
+def test_zig_calls_stay_in_zig(tmp_path: Path) -> None:
+    table = _zig_table(
+        tmp_path,
+        {
+            "src/main.zig": "fn run() void {\n    parse();\n    load_config();\n}\n",
+            "src/parse.zig": "pub fn parse() void {}\n",
+            "tools/config.py": "def load_config():\n    pass\n",
+        },
+    )
+
+    assert _zig_calls(table, "src/main.zig") == [
+        ("parse", "src/parse.zig:parse"),
+        ("load_config", None),
+    ]
+
+
+def test_zig_calls_follow_imports_and_aliases(tmp_path: Path) -> None:
+    main = """\
+fn run() !void {
+    try std.testing.expectEqual(1, 1);
+    try expectEqual(2, 2);
+    _ = Uri.parse("a");
+    _ = lib.Server.start();
+    _ = Server.start();
+}
+
+const std = @import("std");
+const testing = std.testing;
+const expectEqual = testing.expectEqual;
+const Uri = @import("net/Uri.zig");
+const lib = @import("net/lib.zig");
+const Server = lib.Server;
+"""
+    table = _zig_table(
+        tmp_path,
+        {
+            "src/main.zig": main,
+            "src/check.zig": "pub fn expectEqual(a: u8, b: u8) void {}\n",
+            "src/other.zig": "pub fn parse(s: []const u8) void {}\n",
+            "src/net/Uri.zig": "pub fn parse(s: []const u8) void {}\n",
+            "src/net/lib.zig": 'pub const Server = @import("server.zig").Server;\n',
+            "src/net/server.zig": "pub const Server = struct {\n    pub fn start() void {}\n};\n",
+        },
+    )
+
+    assert _zig_calls(table, "src/main.zig") == [
+        ("expectEqual", None),
+        ("expectEqual", None),
+        ("parse", "src/net/Uri.zig:parse"),
+        ("start", "src/net/server.zig:Server.start"),
+        ("start", "src/net/server.zig:Server.start"),
+    ]
+
+
+def test_zig_short_calls_need_a_written_type(tmp_path: Path) -> None:
+    main = """\
+const std = @import("std");
+const List = @import("list.zig").List;
+
+const Holder = struct {
+    items: List = .init(),
+};
+
+fn run() !void {
+    const a: List = .init();
+    const b: std.ArrayList(u8) = .init();
+    var c: ?*List = try .init();
+    c = .init();
+}
+"""
+    table = _zig_table(
+        tmp_path,
+        {
+            "src/main.zig": main,
+            "src/list.zig": "pub const List = struct {\n    pub fn init() List {}\n};\n",
+        },
+    )
+
+    assert _zig_calls(table, "src/main.zig") == [
+        ("init", "src/list.zig:List.init"),
+        ("init", "src/list.zig:List.init"),
+        ("ArrayList", None),
+        ("init", None),  # the standard library's type
+        ("init", "src/list.zig:List.init"),
+    ]
+
+
+def test_zig_values_from_the_standard_library_are_outside_code(tmp_path: Path) -> None:
+    main = """\
+const std = @import("std");
+const log = std.log.scoped(.server);
+
+fn run() void {
+    log.debug("start", .{});
+}
+"""
+    table = _zig_table(tmp_path, {"main.zig": main, "u.zig": "pub fn debug() void {}\n"})
+
+    assert ("debug", None) in _zig_calls(table, "main.zig")
+
+
+def test_zig_short_call_before_orelse(tmp_path: Path) -> None:
+    main = """\
+const T = struct {
+    fn init() ?T {}
+};
+
+fn run() void {
+    const t: T = .init() orelse return;
+}
+"""
+    table = _zig_table(tmp_path, {"main.zig": main})
+
+    assert _zig_calls(table, "main.zig") == [("init", "main.zig:T.init")]
+
+
+def test_zig_short_call_in_return_uses_the_return_type(tmp_path: Path) -> None:
+    main = """\
+const T = struct {
+    fn init() T {}
+};
+
+fn make() !T {
+    return try .init();
+}
+"""
+    table = _zig_table(tmp_path, {"main.zig": main})
+
+    assert _zig_calls(table, "main.zig") == [("init", "main.zig:T.init")]
+
+
+def test_zig_standard_library_value_inside_a_function(tmp_path: Path) -> None:
+    main = """\
+const std = @import("std");
+
+fn run() void {
+    const log = std.log.scoped(.server);
+    log.debug("start", .{});
+}
+
+fn other(log: Logger) void {
+    log.debug();
+}
+"""
+    table = _zig_table(tmp_path, {"main.zig": main, "u.zig": "pub fn debug() void {}\n"})
+
+    calls = _zig_calls(table, "main.zig")
+    assert calls.count(("debug", "u.zig:debug")) == 1  # only `other`, whose `log` is its own
+
+
+def test_zig_standard_library_function_returning_a_project_type(tmp_path: Path) -> None:
+    main = """\
+const std = @import("std");
+const Config = @import("Config.zig");
+
+fn run() void {
+    const parsed = std.json.parseFromSliceLeaky(Config, gpa, text, .{});
+    parsed.validate();
+}
+"""
+    table = _zig_table(tmp_path, {"main.zig": main, "Config.zig": "pub fn validate() void {}\n"})
+
+    assert ("validate", "Config.zig:validate") in _zig_calls(table, "main.zig")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "var list: std.ArrayList(u8) = .empty;\n    list.append(1);",
+        "const list: ?*std.ArrayList(u8) = null;\n    list.append(1);",
+        "var list = try std.ArrayList(u8).initCapacity(gpa, 1);\n    list.append(1);",
+        "const list = std.thing() catch return;\n    list.append(1);",
+        "const list = std.thing() orelse return;\n    list.append(1);",
+        "var list: List = .empty;\n    list.append(1);",
+    ],
+)
+def test_zig_calls_on_standard_library_variables_are_outside_code(
+    tmp_path: Path, body: str
+) -> None:
+    main = f"""\
+const std = @import("std");
+const List = std.ArrayList(u8);
+
+fn run() void {{
+    {body}
+}}
+"""
+    table = _zig_table(tmp_path, {"main.zig": main, "u.zig": "pub fn append() void {}\n"})
+
+    assert ("append", "u.zig:append") not in _zig_calls(table, "main.zig")
+
+
+def test_zig_calls_on_standard_library_parameters_and_globals(tmp_path: Path) -> None:
+    main = """\
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+var list: std.ArrayList(u8) = .empty;
+
+fn run(a: std.mem.Allocator, b: Allocator, own: Own) void {
+    a.free(x);
+    b.free(x);
+    list.free(x);
+    own.free(x);
+}
+"""
+    table = _zig_table(tmp_path, {"main.zig": main, "u.zig": "pub fn free() void {}\n"})
+
+    calls = _zig_calls(table, "main.zig")
+    assert calls.count(("free", "u.zig:free")) == 1  # only `own`, a type of the project
+
+
+def test_zig_elements_of_a_standard_library_list_keep_their_calls(tmp_path: Path) -> None:
+    main = """\
+const std = @import("std");
+
+fn run(items: std.ArrayList(Item)) void {
+    items.check();
+    items.items[0].check();
+}
+"""
+    table = _zig_table(tmp_path, {"main.zig": main, "u.zig": "pub fn check() void {}\n"})
+
+    assert _zig_calls(table, "main.zig").count(("check", "u.zig:check")) == 1
+
+
+def test_zig_a_type_from_a_package_does_not_make_a_value_the_projects(tmp_path: Path) -> None:
+    main = """\
+const std = @import("std");
+const gobject = @import("gobject");
+
+fn run() void {
+    var value = std.mem.zeroes(gobject.Value);
+    value.init();
+}
+"""
+    table = _zig_table(tmp_path, {"main.zig": main, "u.zig": "pub fn init() void {}\n"})
+
+    assert ("init", "u.zig:init") not in _zig_calls(table, "main.zig")

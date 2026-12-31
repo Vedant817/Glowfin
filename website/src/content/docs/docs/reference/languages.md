@@ -36,6 +36,7 @@ extensions are skipped.
 | Julia | `julia` | `.jl` |
 | Lua | `lua` | `.lua` |
 | Solidity | `solidity` | `.sol` |
+| Zig | `zig` | `.zig` |
 
 Documentation, configuration and build files:
 

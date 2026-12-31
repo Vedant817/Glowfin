@@ -52,6 +52,7 @@ EXTENSION_LANGUAGES: dict[str, str] = {
     ".jl": "julia",
     ".lua": "lua",
     ".sol": "solidity",
+    ".zig": "zig",
 }
 
 # The same extensions without their dot: "py", "go".

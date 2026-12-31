@@ -124,7 +124,8 @@ _PRIVATE_KEY_BEGIN = re.compile(r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----")
 _PRIVATE_KEY_END = re.compile(r"-----END (?:[A-Z]+ )*PRIVATE KEY-----")
 # A line of a key block: base64, perhaps inside a string, or a header of an encrypted key.
 _KEY_MATERIAL = re.compile(
-    r"^[\s\"'`+(]*(?:(?:Proc-Type|DEK-Info): .*|[A-Za-z0-9+/=]+)(?:\\[nr])*[\s\"'`+,;)\\]*$"
+    # `\\\\` opens each line of a Zig multi-line string.
+    r"^[\s\"'`+(]*(?:\\\\)?\s*(?:(?:Proc-Type|DEK-Info): .*|[A-Za-z0-9+/=]+)(?:\\[nr])*[\s\"'`+,;)\\]*$"
 )
 _KEY_START = re.compile(r"[A-Za-z0-9+/]{16,}|(?:Proc-Type|DEK-Info): ")
 

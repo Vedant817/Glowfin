@@ -57,6 +57,7 @@ _GRAMMAR_MODULES: dict[str, tuple[str, str]] = {
     "julia": ("tree_sitter_julia", "language"),
     "lua": ("tree_sitter_lua", "language"),
     "solidity": ("tree_sitter_solidity", "language"),
+    "zig": ("tree_sitter_zig", "language"),
 }
 
 _JS_DEFINITIONS = {
@@ -77,6 +78,17 @@ _OCAML_FUNCTION_PARTS = {"parameter", "fun_expression", "function_expression", "
 
 # What names a Lua function: `f`, `M.f` or `M:m` (not `t[k]`).
 _LUA_TARGETS = frozenset({"identifier", "dot_index_expression", "method_index_expression"})
+
+# Zig types have no name of their own: `const Point = struct {...};` names them.
+_ZIG_TYPES = {
+    "struct_declaration": "struct",
+    "union_declaration": "struct",
+    "opaque_declaration": "struct",
+    "enum_declaration": "enum",
+    "error_set_declaration": "enum",
+}
+# The nodes that declare names a call inside them can use.
+_ZIG_SCOPES = {"source_file", "block", "function_declaration", *_ZIG_TYPES}
 
 # Per grammar: definition node type -> symbol kind. Other nodes are traversed to reach nested
 # definitions.
@@ -227,6 +239,7 @@ _DEFINITION_TYPES: dict[str, dict[str, str]] = {
         "constructor_definition": "constructor",
         "fallback_receive_definition": "function",
     },
+    "zig": {"function_declaration": "function"},
 }
 
 # Call-site node types per grammar.
@@ -270,6 +283,7 @@ _CALL_TYPES: dict[str, set[str]] = {
     "julia": {"call_expression"},
     "lua": {"function_call"},
     "solidity": {"call_expression", "emit_statement", "revert_statement", "modifier_invocation"},
+    "zig": {"call_expression"},
 }
 
 # Kinds that hold other definitions; a function directly inside a class-like one is a method.
@@ -406,9 +420,15 @@ class _Extractor:
         self.references: list[Reference] = []
         self.imports: list[Import] = []
         self._current_package = ""  # Perl: the last `package Name;` statement seen
+        # Zig: the names standing for the standard library, and each scope's declarations.
+        self._zig_std: set[str] = set()
+        self._zig_scopes: dict[int, dict[str, bool | None]] = {}
 
     def run(self, root: Node) -> ParsedFile:
         self.root = root
+        if self.grammar == "zig":
+            self._zig_imports(root)  # first: a call checks whether its name is from `std`
+            self._zig_std = {i.name for i in self.imports if i.module == "std"}
         definitions = self._collect(root)
         return ParsedFile(
             self.path,
@@ -469,6 +489,9 @@ class _Extractor:
         if grammar in {"c", "cpp", "objc"} and kind in {"preproc_def", "preproc_function_def"}:
             name = node.child_by_field_name("name")
             return [name] if name is not None else []
+        if grammar == "zig" and kind == "variable_declaration":
+            # The first identifier is the name; later ones are its type or value.
+            return [n for n in node.named_children if n.type == "identifier"][:1]
         if grammar == "ocaml_interface" and kind in {"value_specification", "external"}:
             return [n for n in node.named_children if n.type == "value_name"]
         return []
@@ -586,6 +609,13 @@ class _Extractor:
                 for c in node.named_children
             ):
                 kind = "constructor"
+        if (
+            self.grammar == "zig"
+            and parent is not None
+            and node.parent is not None
+            and node.parent.type in _ZIG_TYPES
+        ):
+            kind = "method"  # also in an enum, or in the type a generic function returns
         definition_node = node
         if (
             self.grammar == "go"
@@ -842,6 +872,8 @@ class _Extractor:
         bound to a single variable."""
         if self.grammar == "lua":
             return self._lua_function_value(node, parent)
+        if self.grammar == "zig":
+            return self._zig_type(node, parent)
         if self.grammar not in {"javascript", "typescript", "tsx"}:
             return None
         if node.type not in {"lexical_declaration", "variable_declaration"}:
@@ -862,6 +894,20 @@ class _Extractor:
         name = self._text(name_node) if name_node is not None else "<anonymous>"
         kind = "class" if value.type == "class" else "function"
         return self._make(node, value, name, kind, parent), value
+
+    def _zig_type(self, node: Node, parent: Definition | None) -> tuple[Definition, Node] | None:
+        """``const Point = struct {...};`` is the struct ``Point``."""
+        if node.type != "variable_declaration":
+            return None
+        # Only the value counts: `var state: struct {...} = ...` declares a variable.
+        parts = node.children
+        equals = next((i for i, c in enumerate(parts) if c.type == "="), len(parts))
+        value = next((c for c in parts[equals + 1 :] if c.type in _ZIG_TYPES), None)
+        name = next((c for c in node.named_children if c.type == "identifier"), None)
+        if value is None or name is None:
+            return None
+        kind = _ZIG_TYPES[value.type]
+        return self._make(node, value, self._text(name), kind, parent), value
 
     def _make(
         self, node: Node, inner: Node, name: str, kind: str, parent: Definition | None
@@ -890,6 +936,8 @@ class _Extractor:
                 break  # a blank line separates it from the definition
             if any(c.type == "inner_doc_comment_marker" for c in sibling.children):
                 break  # `//!` and `/*! */` document the file or module around them
+            if self.grammar == "zig" and self._text(sibling).startswith("//!"):
+                break  # the same in Zig
             if sibling.type == "string_literal":
                 content = next((c for c in sibling.named_children if c.type == "content"), None)
                 doc_lines.insert(0, self._text(content).strip() if content is not None else "")
@@ -1141,7 +1189,15 @@ class _Extractor:
                 callee = node.named_children[0]
         if callee is None:
             return
+        if (
+            self.grammar == "zig"
+            and callee.type == "field_expression"
+            and callee.child_by_field_name("object") is None
+        ):
+            return self._zig_short_call(node, callee)
         name, qualifier = self._callee_parts(callee, node)
+        if self.grammar == "zig" and qualifier and self._zig_local_std(node, qualifier):
+            return
         if name:
             self.references.append(Reference(name, qualifier, node.start_point[0] + 1))
 
@@ -1188,6 +1244,213 @@ class _Extractor:
                 ):
                     return self._text(n.child_by_field_name("type"))
         return name
+
+    def _zig_local_std(self, call: Node, qualifier: str) -> bool:
+        """Whether ``list`` in ``list.append()`` is a variable or parameter from the standard
+        library: by its written type (``allocator: std.mem.Allocator``), or by the value a
+        function's own declaration has (``const log = std.log.scoped(.x);``). Zig forbids
+        shadowing, so the innermost scope that declares the name decides."""
+        root, _, rest = qualifier.partition(".")
+        if not self._zig_std and b'@import("std")' not in self.source:
+            return False
+        for scope in self._around(call):
+            if scope.type not in _ZIG_SCOPES:
+                continue
+            names = self._zig_scopes.get(scope.id)
+            if names is None:
+                names = self._zig_scopes[scope.id] = self._zig_scope(scope)
+            if root in names:
+                project_type = names[root]
+                # `items: std.ArrayList(Item)`: `items.append()` is the library's, but
+                # `items.items[0].check()` may be `Item`'s.
+                return project_type is not None and not (rest and project_type)
+        return False
+
+    def _zig_scope(self, scope: Node) -> dict[str, bool | None]:
+        """The names ``scope`` declares. ``None``: not from the standard library. Otherwise,
+        whether the declaration also names a type of the project."""
+        names: dict[str, bool | None] = {}
+        if scope.type == "function_declaration":
+            for child in scope.named_children:
+                if child.type != "parameters":
+                    continue
+                for parameter in child.named_children:
+                    name = parameter.child_by_field_name("name")
+                    if name is not None:
+                        declared = parameter.child_by_field_name("type")
+                        names[self._text(name)] = self._zig_std_use(declared)
+            return names
+        for node in scope.named_children:
+            if node.type != "variable_declaration":
+                continue
+            parts = node.children
+            identifier = next((c for c in parts if c.type == "identifier"), None)
+            if identifier is None:
+                continue
+            declared = node.child_by_field_name("type")
+            if declared is not None:
+                names[self._text(identifier)] = self._zig_std_use(declared)
+                continue
+            equals = next((i for i, c in enumerate(parts) if c.type == "="), None)
+            # A container's own `const` without a type is followed as an import instead.
+            if equals is None or (
+                scope.type != "block" and not any(c.type == "var" for c in parts)
+            ):
+                names[self._text(identifier)] = None
+                continue
+            value: Node | None = parts[equals + 1]
+            while value is not None and value.type in {
+                "try_expression",
+                "catch_expression",
+                "binary_expression",  # `std.x() orelse return`
+            }:
+                value = value.named_children[0] if value.named_children else None
+            # `std.json.parseFromSliceLeaky(Config, ...)` returns the project's `Config`.
+            if (
+                value is not None
+                and value.type == "call_expression"
+                and self._zig_names_type(value)
+            ):
+                names[self._text(identifier)] = None
+                continue
+            names[self._text(identifier)] = self._zig_std_use(value)
+        return names
+
+    def _zig_std_use(self, node: Node | None) -> bool | None:
+        """For a written type or a value: ``None`` when it isn't the standard library's, else
+        whether it is given a type of the project (``std.ArrayList(Item)``)."""
+        project_type = False
+        while node is not None:
+            if node.type in {"nullable_type", "pointer_type", "error_union_type"}:
+                node = node.named_children[-1] if node.named_children else None
+            elif node.type == "field_expression":
+                node = node.child_by_field_name("object")
+            elif node.type == "call_expression":
+                project_type = project_type or self._zig_names_type(node)
+                node = node.child_by_field_name("function")
+            else:
+                break
+        if node is None:
+            return None
+        root = self._text(node)
+        return project_type if root in self._zig_std or root == '@import("std")' else None
+
+    def _zig_names_type(self, call: Node) -> bool:
+        """Whether an argument of ``call`` names a type that may be the project's: ``Item``,
+        ``*const lib.Item``. Not ``gobject.Value``, from ``std`` or a package named in an import."""
+        outside = {i.name for i in self.imports if not i.module.endswith(".zig")}
+        function = call.child_by_field_name("function")
+        pending = [child for child in call.named_children if child != function]
+        while pending:
+            node = pending.pop()
+            if node.type == "field_expression" and self._text(node).partition(".")[0] in outside:
+                continue
+            if node.type == "identifier" and self._text(node)[:1].isupper():
+                return True
+            pending.extend(node.named_children)
+        return False
+
+    def _zig_short_call(self, call: Node, callee: Node) -> None:
+        """``const list: List = .init(gpa);`` calls ``List.init``, and ``return .init(gpa);``
+        calls the ``init`` of the function's return type. Without a type written in one of those
+        places, ``.init()`` could be any type's, so it is not recorded."""
+        value = call
+        holder: Node | None = None
+        around = self._around(call)
+        for depth, outer in enumerate(around):
+            # `try .init()` and `.init() orelse return`; not the fallback in `other orelse .init()`.
+            if outer.type not in {"try_expression", "catch_expression"} and not (
+                outer.type == "binary_expression"
+                and outer.child_by_field_name("left") == value
+                and any(c.type == "orelse" for c in outer.children)
+            ):
+                holder = outer
+                break
+            value = outer
+        if holder is not None and holder.type == "return_expression":
+            holder = next((n for n in around[depth:] if n.type == "function_declaration"), None)
+        elif holder is not None and holder.type not in {"variable_declaration", "container_field"}:
+            return
+        if holder is None:
+            return
+        declared = holder.child_by_field_name("type")
+        while declared is not None and declared.type in {
+            "nullable_type",
+            "pointer_type",
+            "error_union_type",
+            "call_expression",  # a generic type: `std.ArrayList(u8)`
+        }:
+            field_name = "function" if declared.type == "call_expression" else None
+            declared = (
+                declared.child_by_field_name(field_name)
+                if field_name
+                else (declared.named_children[-1] if declared.named_children else None)
+            )
+        if declared is None:
+            return
+        qualifier = self._text(declared)
+        if qualifier == "@This":
+            qualifier = "Self"
+        elif declared.type not in {"identifier", "field_expression"}:
+            return
+        name = self._text(callee.child_by_field_name("member"))
+        if _IDENT_RE.fullmatch(name):
+            qualifier = _WS_RE.sub("", qualifier)[:80]
+            self.references.append(Reference(name, qualifier, call.start_point[0] + 1))
+
+    def _zig_imports(self, root: Node) -> None:
+        """``const x = @import("x.zig");`` and the names made from it (``const T = x.T;``,
+        ``const testing = std.testing;``). Zig declarations have no order, so aliases are
+        followed until no more are found."""
+        declarations: list[tuple[int, int, Node]] = []
+        stack = [(root, 0)]
+        while stack:
+            node, depth = stack.pop()
+            if node.type == "variable_declaration":
+                declarations.append((depth, node.start_byte, node))
+            inside = node.type == "block"
+            stack.extend((child, depth + inside) for child in node.named_children)
+        bound: dict[str, tuple[str, str]] = {}
+        aliases: list[tuple[str, str, list[str], bool]] = []
+        for depth, _, node in sorted(declarations, key=lambda item: item[:2]):  # outermost first
+            parts = node.children
+            equals = next((i for i, c in enumerate(parts) if c.type == "="), None)
+            if equals is None or equals + 1 >= len(parts) or any(c.type == "var" for c in parts):
+                continue
+            name = next((self._text(c) for c in parts[:equals] if c.type == "identifier"), "")
+            value: Node | None = parts[equals + 1]
+            path: list[str] = []
+            called = False
+            while value is not None and value.type in {"field_expression", "call_expression"}:
+                if value.type == "call_expression":
+                    called = True
+                    value = value.child_by_field_name("function")
+                else:
+                    path.insert(0, self._text(value.child_by_field_name("member")))
+                    value = value.child_by_field_name("object")
+            # A call's result is followed only for a container's own `const`: a type made by a
+            # generic function (`const Map = lib.Map(u8);`), or a value from the standard
+            # library (`const log = std.log.scoped(.x);`).
+            if not name or value is None or (called and depth):
+                continue
+            if value.type == "identifier":
+                aliases.append((name, self._text(value), path, called))
+            elif value.type == "builtin_function" and self._text(value).startswith("@import"):
+                text = self._text(value)
+                module = text.partition('"')[2].rpartition('"')[0]
+                if module and (not called or name[:1].isupper() or module == "std"):
+                    bound.setdefault(name, (module, ".".join(path)))
+        found = True
+        while found:
+            found = False
+            for name, base, path, called in aliases:
+                if name not in bound and base in bound:
+                    module, original = bound[base]
+                    if called and not name[:1].isupper() and module != "std":
+                        continue  # any other function's result could be any type
+                    bound[name] = (module, ".".join(p for p in [original, *path] if p))
+                    found = True
+        self.imports.extend(Import(name, *target) for name, target in bound.items())
 
     def _around(self, node: Node) -> list[Node]:
         """The nodes ``node`` is inside, innermost first. Following ``node.parent`` up instead

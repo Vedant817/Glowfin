@@ -133,6 +133,7 @@ class IndexConfig(BaseModel):
             "julia",
             "lua",
             "solidity",
+            "zig",
         ]
     )
     # Also index docs, configuration and build files (README, docs/, pyproject.toml, Dockerfile,

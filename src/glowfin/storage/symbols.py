@@ -587,6 +587,16 @@ class SymbolTable:
                 if not candidates:
                     return None
         imported = self.imports.get(ref.file, {})
+        if family == "zig":
+            names = [*ref.qualifier.split("."), ref.name] if ref.qualifier else [ref.name]
+            if names[0] in imported:
+                files, target = self._zig_target(names, ref.file)
+                if files is None or files:  # outside code, or a file of this repository
+                    return target
+            elif ref.qualifier:  # a type of this file: `List.init()`
+                here = [d for d in candidates if d.file == ref.file and d.parent == ref.qualifier]
+                if len(here) == 1:
+                    return here[0]
         if ref.qualifier:
             if root in imported:
                 files = self.imported_files(*imported[root], ref.file)
@@ -731,6 +741,31 @@ class SymbolTable:
         found = [d for d in found if d.file == file] or found
         return found[0] if len({d.file for d in found}) == 1 else None
 
+    def _zig_target(
+        self, names: list[str], from_file: str, depth: int = 0
+    ) -> tuple[set[str] | None, DefRow | None]:
+        """What ``names`` (``["Uri", "parse"]``), starting at an import of ``from_file``, reaches:
+        the files the import names (``None``: outside code, empty: can't be placed) and the
+        definition there, following files that pass an import on."""
+        module, original = self.imports[from_file][names[0]]
+        files = self.imported_files(module, original, from_file)
+        if not files:
+            return files, None
+        path = [*(original.split(".") if original else []), *names[1:]]
+        if not path:
+            return files, None
+        owner = ".".join(path[:-1])
+        found = first_overloads([d for d in self.by_name.get(path[-1], []) if d.file in files])
+        exact = [d for d in found if d.parent == owner]
+        if len(exact) == 1:
+            return files, exact[0]
+        for file in files:  # `pub const Server = @import("Server.zig");`
+            if depth < 5 and path[0] in self.imports.get(file, {}):
+                again, target = self._zig_target(path, file, depth + 1)
+                if again is None or target is not None:
+                    return again, target
+        return files, None
+
     def _ocaml_resolve(self, ref: RefRow) -> DefRow | None:
         """What `run x`, `Foo.run x` or `obj#run` reaches. A function is looked for in the modules
         around the call, from the inside out, then in those open there, last one first. A file is
@@ -793,7 +828,9 @@ class SymbolTable:
         key = (
             module,
             original,
-            from_file if module.startswith(".") or _language_family(from_file) == "dart" else "",
+            from_file
+            if module.startswith(".") or _language_family(from_file) in {"dart", "zig"}
+            else "",
         )
         if key in self._imported_cache:
             return self._imported_cache[key]
@@ -823,6 +860,8 @@ class SymbolTable:
         """Whether an import names another project's code: a Python, Java or JS/TS package the
         repository doesn't contain, or a Go path outside the repository's own modules."""
         family = _language_family(from_file)
+        if family == "zig":
+            return module in {"std", "builtin"}
         if family == "dart":
             if module.startswith("dart:"):
                 return True
@@ -874,7 +913,9 @@ class SymbolTable:
         """Files in this repository that an import of ``module`` from ``from_file`` refers to."""
         key = (
             module,
-            from_file if module.startswith(".") or _language_family(from_file) == "dart" else "",
+            from_file
+            if module.startswith(".") or _language_family(from_file) in {"dart", "zig"}
+            else "",
         )
         if key in self._module_cache:
             return self._module_cache[key]
@@ -886,6 +927,11 @@ class SymbolTable:
         if not module:
             return []
         base_dir = posixpath.dirname(from_file)
+        if _language_family(from_file) == "zig":  # a path, relative to the file, or a module name
+            if not module.endswith(".zig"):
+                return []
+            target = posixpath.normpath(posixpath.join(base_dir, module))
+            return [target] if target in self.files else []
         if _language_family(from_file) == "dart":
             if module.startswith("dart:"):
                 return []
