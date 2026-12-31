@@ -32,6 +32,7 @@ extensions are skipped.
 | OCaml | `ocaml` | `.ml`, `.mli` |
 | SQL | `sql` | `.sql` |
 | Dart | `dart` | `.dart` |
+| Perl | `perl` | `.pl`, `.pm` |
 | Julia | `julia` | `.jl` |
 | Lua | `lua` | `.lua` |
 | Solidity | `solidity` | `.sol` |

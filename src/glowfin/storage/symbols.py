@@ -103,6 +103,31 @@ _DART_BUILTIN_MEMBERS = frozenset(
         "completeError", "toList", "toSet", "setState",
     }
 )  # fmt: skip
+# Perl's own functions: a bare `shift`/`join` call is Perl's, even when the project
+# defines a sub of the same name in some package.
+_PERL_BUILTINS = frozenset(
+    {
+        "abs", "accept", "alarm", "atan2", "bind", "binmode", "bless", "caller", "chdir",
+        "chmod", "chomp", "chop", "chown", "chr", "chroot", "close", "closedir", "connect",
+        "cos", "crypt", "dbmclose", "dbmopen", "defined", "delete", "die", "dump", "each",
+        "eof", "eval", "exec", "exists", "exit", "exp", "fcntl", "fileno", "flock", "fork",
+        "format", "formline", "getc", "getlogin", "getpeername", "getpgrp", "getppid",
+        "getpriority", "getsockname", "getsockopt", "glob", "gmtime", "grep", "hex", "index", "int",
+        "join", "keys", "kill", "lc", "lcfirst", "length", "link", "listen", "localtime", "lock",
+        "log", "lstat", "map", "mkdir", "msgctl", "msgget", "msgrcv", "msgsnd", "oct",
+        "open", "opendir", "ord", "pack", "pop", "pos", "print", "printf", "prototype",
+        "push", "quotemeta", "rand", "read", "readdir", "readline", "readlink", "recv",
+        "ref", "rename", "require", "reset", "reverse", "rewinddir", "rindex", "rmdir",
+        "say", "scalar", "seek", "seekdir", "select", "semctl", "semget", "semop", "send",
+        "setpgrp", "setpriority", "setsockname", "setsockopt", "shift", "shmctl", "shmget",
+        "shmread", "shmwrite", "shutdown", "sin", "sleep", "socket", "socketpair", "sort",
+        "splice", "split", "sprintf", "sqrt", "srand", "stat", "study", "substr", "symlink",
+        "syscall", "sysopen", "sysread", "sysseek", "system", "syswrite", "tell", "telldir",
+        "tie", "tied", "time", "times", "truncate", "uc", "ucfirst", "umask", "undef",
+        "unlink", "unpack", "unshift", "untie", "utime", "values", "vec", "wait", "waitpid",
+        "wantarray", "warn", "write",
+    }
+)  # fmt: skip
 _OBJC_BUILTIN_MEMBERS = frozenset(
     {
         "alloc", "init", "new", "copy", "mutableCopy", "description", "isEqual:", "count",
@@ -339,20 +364,25 @@ class SymbolTable:
 
     def lookup(self, identifier: str) -> list[DefRow]:
         """Definitions named ``identifier`` (or ``Container.name``), case/underscore-insensitive."""
-        dotted = identifier.replace("::", ".")
-        container, _, name = dotted.rpartition(".")
+        container, _, name = identifier.rpartition(".")
         found = self.by_norm.get(normalise(name), [])
         if container:
             wanted = normalise(container.rsplit(".", 1)[-1])
             scoped = [d for d in found if normalise(d.parent.rsplit(".", 1)[-1]) == wanted]
-            # A `::` name asks for that container only (`std::sort` is never any
-            # other `sort` in the repository); a dotted name may fall back.
-            results = scoped if "::" in identifier else (scoped or found)
+            results = scoped or found
         else:
             results = found
-        # The definition whose full name matches exactly comes first.
+        if results or "::" not in identifier:
+            return results
+        # A `::` name that did not match as written (a Perl package or `std::sort`):
+        # scope it by `::` and put the exact full name first.
+        dotted = identifier.replace("::", ".")
+        container, _, name = dotted.rpartition(".")
+        found = self.by_norm.get(normalise(name), [])
+        wanted = normalise(container.rsplit(".", 1)[-1])
+        scoped = [d for d in found if normalise(d.parent.rsplit(".", 1)[-1]) == wanted]
         exact = normalise(dotted)
-        return sorted(results, key=lambda d: normalise(d.qualified_name) != exact)
+        return sorted(scoped, key=lambda d: normalise(d.qualified_name) != exact)
 
     def defs_in(self, file: str) -> list[DefRow]:
         """Every definition in ``file``, in source order."""
@@ -482,6 +512,10 @@ class SymbolTable:
         if family == "objc" and ref.qualifier:
             candidates = [d for d in candidates if _language_family(d.file) != "c"]
         candidates = first_overloads(candidates)
+        if family == "perl":
+            # A package or class definition is never what a call reaches:
+            # `$app->plugin` is the sub, even when a package shares its short name.
+            candidates = [d for d in candidates if d.kind not in {"module", "class"}]
         if not candidates:
             return None
         if family == "julia" and ref.name[:1].isupper():
@@ -497,6 +531,21 @@ class SymbolTable:
         if ref.qualifier in _SELF_NAMES:  # `self.run()`; not `self.items.append()`
             same = [d for d in candidates if d.file == ref.file]
             return same[0] if len(same) == 1 else None
+        if family == "perl":
+            if not ref.qualifier and ref.name in _PERL_BUILTINS:
+                return None  # a bare `shift`/`join` is Perl's own, not a sub of that name
+            if (
+                ref.qualifier
+                and ref.qualifier[:1].isupper()
+                # Only a plain package name decides by package; a chained call
+                # (`Zoo::Dog->new->greet`) falls through to the usual linking.
+                and re.fullmatch(r"[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*", ref.qualifier)
+            ):
+                # Compare the whole name: `Mojo::IOLoop::Server->new` is not
+                # `Mojo::Server`'s `new`, and `File::Basename->basename` never
+                # reaches this project's own `basename`.
+                matched = [d for d in candidates if d.parent == ref.qualifier]
+                return matched[0] if len(matched) == 1 else None
         if family == "julia":
             if ref.qualifier and ref.qualifier[:1].isupper():
                 # `Base.length(x)` reaches only a `Base`-qualified definition, and
